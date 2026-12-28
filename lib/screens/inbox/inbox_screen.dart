@@ -542,7 +542,7 @@ class _NewMessageSheetState extends State<_NewMessageSheet> {
       final otherUserName =
           (_selectedUser!['displayName'] as String?)?.isNotEmpty == true
           ? _selectedUser!['displayName'] as String
-          : (_selectedUser!['email'] as String?)?.split('@').first ?? 'User';
+          : 'User';
 
       final chatId = await FirestoreService.instance.getOrCreateChat(
         otherUserId,
@@ -612,7 +612,7 @@ class _NewMessageSheetState extends State<_NewMessageSheet> {
                   displayStringForOption: (option) =>
                       (option['displayName'] as String?)?.isNotEmpty == true
                       ? option['displayName'] as String
-                      : (option['email'] as String? ?? 'User'),
+                      : 'User',
                   optionsBuilder: (textEditingValue) async {
                     if (textEditingValue.text.isEmpty) {
                       return const Iterable<Map<String, dynamic>>.empty();
@@ -636,7 +636,7 @@ class _NewMessageSheetState extends State<_NewMessageSheet> {
                             color: context.h.textPrimary,
                           ),
                           decoration: InputDecoration(
-                            hintText: 'Search User by Name/Email...',
+                            hintText: 'Search User by Name...',
                             prefixIcon: Icon(
                               Icons.person_outline_rounded,
                               color: context.h.iconSubtle,
@@ -695,7 +695,9 @@ class _NewMessageSheetState extends State<_NewMessageSheet> {
                                             ?.isNotEmpty ==
                                         true
                                     ? option['displayName'] as String
-                                    : (option['email'] as String? ?? 'User');
+                                    : 'User';
+                                final bio =
+                                    (option['bio'] as String?)?.trim() ?? '';
 
                                 return ListTile(
                                   title: Text(
@@ -704,12 +706,17 @@ class _NewMessageSheetState extends State<_NewMessageSheet> {
                                       color: context.h.textPrimary,
                                     ),
                                   ),
-                                  subtitle: Text(
-                                    option['email'] ?? '',
-                                    style: AppTextStyles.bodySmall.copyWith(
-                                      color: context.h.textSecondary,
-                                    ),
-                                  ),
+                                  subtitle: bio.isNotEmpty
+                                      ? Text(
+                                          bio,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTextStyles.bodySmall
+                                              .copyWith(
+                                                color: context.h.textSecondary,
+                                              ),
+                                        )
+                                      : null,
                                   onTap: () {
                                     onSelected(option);
                                   },

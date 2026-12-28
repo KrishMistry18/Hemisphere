@@ -20,23 +20,35 @@ class FirestoreService extends ChangeNotifier {
   String? get _uid => FirebaseAuth.instance.currentUser?.uid;
 
   // =========================================================================
-  // USER PROFILE
+  // USER PROFILE (Private `users` + Non-sensitive `public_profiles`)
   // =========================================================================
   CollectionReference get _usersCol => _db.collection('users');
+  CollectionReference get _publicProfilesCol =>
+      _db.collection('public_profiles');
 
-  /// Ensures a Firestore profile doc exists for the signed-in user.
+  static const Set<String> _publicProfileEditableFields = {
+    'displayName',
+    'photoUrl',
+    'bio',
+  };
+
+  /// Ensures both a private `users/{uid}` doc and a minimal
+  /// `public_profiles/{uid}` doc exist for the signed-in user.
   Future<void> ensureProfile() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
+    final defaultDisplayName =
+        user.displayName ?? user.email?.split('@').first ?? 'User';
+    final defaultPhotoUrl = user.photoURL ?? '';
+
     final ref = _usersCol.doc(user.uid);
     final snap = await ref.get();
     if (!snap.exists) {
       await ref.set({
-        'displayName':
-            user.displayName ?? user.email?.split('@').first ?? 'User',
+        'displayName': defaultDisplayName,
         'email': user.email ?? '',
         'phone': user.phoneNumber ?? '',
-        'photoUrl': user.photoURL ?? '',
+        'photoUrl': defaultPhotoUrl,
         'bio': '',
         'joinedAt': FieldValue.serverTimestamp(),
         'followers': <String>[],
@@ -46,8 +58,24 @@ class FirestoreService extends ChangeNotifier {
         'homeLongitude': null,
       });
     }
+
+    final pubRef = _publicProfilesCol.doc(user.uid);
+    final pubSnap = await pubRef.get();
+    if (!pubSnap.exists) {
+      final privData = snap.data() as Map<String, dynamic>?;
+      await pubRef.set({
+        'userId': user.uid,
+        'displayName':
+            (privData?['displayName'] as String?) ?? defaultDisplayName,
+        'photoUrl': (privData?['photoUrl'] as String?) ?? defaultPhotoUrl,
+        'bio': (privData?['bio'] as String?) ?? '',
+        'followers': <String>[],
+        'following': <String>[],
+      });
+    }
   }
 
+  /// Reads the private user document (owner-only under Firestore rules).
   Future<Map<String, dynamic>?> getProfile([String? uid]) async {
     final id = uid ?? _uid;
     if (id == null) return null;
@@ -56,9 +84,49 @@ class FirestoreService extends ChangeNotifier {
     return {'id': snap.id, ...snap.data()! as Map<String, dynamic>};
   }
 
+  /// Reads only non-sensitive public profile fields for any authenticated user.
+  Future<Map<String, dynamic>?> getPublicProfile([String? uid]) async {
+    final id = uid ?? _uid;
+    if (id == null) return null;
+    final snap = await _publicProfilesCol.doc(id).get();
+    if (!snap.exists) return null;
+    return {'id': snap.id, ...snap.data()! as Map<String, dynamic>};
+  }
+
   Future<void> updateProfile(Map<String, dynamic> data) async {
     if (_uid == null) return;
     await _usersCol.doc(_uid).set(data, SetOptions(merge: true));
+
+    // Sync only explicitly allowlisted public fields to `public_profiles/{uid}`.
+    final publicUpdates = <String, dynamic>{};
+    for (final key in _publicProfileEditableFields) {
+      if (data.containsKey(key) && data[key] is String) {
+        publicUpdates[key] = data[key];
+      }
+    }
+    if (publicUpdates.isNotEmpty) {
+      final pubRef = _publicProfilesCol.doc(_uid);
+      final pubSnap = await pubRef.get();
+      if (pubSnap.exists) {
+        await pubRef.update(publicUpdates);
+      } else {
+        final user = FirebaseAuth.instance.currentUser;
+        await pubRef.set({
+          'userId': _uid,
+          'displayName':
+              publicUpdates['displayName'] as String? ??
+              user?.displayName ??
+              user?.email?.split('@').first ??
+              'User',
+          'photoUrl':
+              publicUpdates['photoUrl'] as String? ?? user?.photoURL ?? '',
+          'bio': publicUpdates['bio'] as String? ?? '',
+          'followers': <String>[],
+          'following': <String>[],
+        });
+      }
+    }
+
     // Also update Auth display name if provided
     final user = FirebaseAuth.instance.currentUser;
     if (data.containsKey('displayName') && user != null) {
@@ -114,15 +182,15 @@ class FirestoreService extends ChangeNotifier {
   }
 
   // =========================================================================
-  // FOLLOWERS / FOLLOWING
+  // FOLLOWERS / FOLLOWING (stored in `public_profiles` to protect private PII)
   // =========================================================================
   Future<void> followUser(String targetUid) async {
     if (_uid == null || _uid == targetUid) return;
     final batch = _db.batch();
-    batch.update(_usersCol.doc(_uid), {
+    batch.update(_publicProfilesCol.doc(_uid), {
       'following': FieldValue.arrayUnion([targetUid]),
     });
-    batch.update(_usersCol.doc(targetUid), {
+    batch.update(_publicProfilesCol.doc(targetUid), {
       'followers': FieldValue.arrayUnion([_uid]),
     });
     await batch.commit();
@@ -130,12 +198,12 @@ class FirestoreService extends ChangeNotifier {
   }
 
   Future<void> unfollowUser(String targetUid) async {
-    if (_uid == null) return;
+    if (_uid == null || _uid == targetUid) return;
     final batch = _db.batch();
-    batch.update(_usersCol.doc(_uid), {
+    batch.update(_publicProfilesCol.doc(_uid), {
       'following': FieldValue.arrayRemove([targetUid]),
     });
-    batch.update(_usersCol.doc(targetUid), {
+    batch.update(_publicProfilesCol.doc(targetUid), {
       'followers': FieldValue.arrayRemove([_uid]),
     });
     await batch.commit();
@@ -143,40 +211,39 @@ class FirestoreService extends ChangeNotifier {
   }
 
   Future<List<Map<String, dynamic>>> getFollowers([String? uid]) async {
-    final profile = await getProfile(uid);
+    final profile = await getPublicProfile(uid);
     if (profile == null) return [];
     final ids = List<String>.from(profile['followers'] ?? []);
     final results = <Map<String, dynamic>>[];
     for (final id in ids) {
-      final p = await getProfile(id);
+      final p = await getPublicProfile(id);
       if (p != null) results.add(p);
     }
     return results;
   }
 
   Future<List<Map<String, dynamic>>> getFollowing([String? uid]) async {
-    final profile = await getProfile(uid);
+    final profile = await getPublicProfile(uid);
     if (profile == null) return [];
     final ids = List<String>.from(profile['following'] ?? []);
     final results = <Map<String, dynamic>>[];
     for (final id in ids) {
-      final p = await getProfile(id);
+      final p = await getPublicProfile(id);
       if (p != null) results.add(p);
     }
     return results;
   }
 
   Future<List<Map<String, dynamic>>> searchUsers(String query) async {
-    if (query.isEmpty) return [];
-    final normalized = query.toLowerCase();
-    final snap = await _usersCol.get();
+    if (_uid == null || query.trim().isEmpty) return [];
+    final normalized = query.trim().toLowerCase();
+    final snap = await _publicProfilesCol.get();
     final results = <Map<String, dynamic>>[];
     for (final doc in snap.docs) {
       if (doc.id == _uid) continue; // Skip self
       final data = doc.data()! as Map<String, dynamic>;
       final name = (data['displayName'] as String? ?? '').toLowerCase();
-      final email = (data['email'] as String? ?? '').toLowerCase();
-      if (name.contains(normalized) || email.contains(normalized)) {
+      if (name.contains(normalized)) {
         results.add({'id': doc.id, ...data});
       }
     }
@@ -487,7 +554,10 @@ class FirestoreService extends ChangeNotifier {
       await _feedCol.doc(docId).delete();
     }
     // Delete corresponding map marker if it exists (since they share the same docId now)
-    await _mapMarkersCol.doc(docId).delete();
+    final markerRef = _mapMarkersCol.doc(docId);
+    if ((await markerRef.get()).exists) {
+      await markerRef.delete();
+    }
   }
 
   // =========================================================================
@@ -539,7 +609,7 @@ class FirestoreService extends ChangeNotifier {
   }) async {
     if (_uid == null) throw Exception('Not signed in');
 
-    final myProfile = await getProfile();
+    final myProfile = await getPublicProfile();
     final myName =
         myProfile?['displayName'] ??
         FirebaseAuth.instance.currentUser?.email?.split('@').first ??

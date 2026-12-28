@@ -37,7 +37,7 @@ class _MarkerInfoSheetState extends State<MarkerInfoSheet> {
     // resolve it backwards using their createdBy uid.
     if (reportedBy == 'You' && createdBy != null) {
       try {
-        final profile = await FirestoreService.instance.getProfile(createdBy);
+        final profile = await FirestoreService.instance.getPublicProfile(createdBy);
         if (profile != null &&
             profile['displayName'] != null &&
             profile['displayName'].toString().isNotEmpty) {

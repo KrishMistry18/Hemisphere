@@ -92,7 +92,9 @@ class _EmissionLoggerScreenState extends State<EmissionLoggerScreen> {
       setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Failed to retrieve vehicle specs. Check Make/Model.'),
+          content: Text(
+            'AI vehicle lookup is temporarily unavailable while the backend service is being configured.',
+          ),
         ),
       );
       return;
@@ -252,7 +254,7 @@ class _EmissionLoggerScreenState extends State<EmissionLoggerScreen> {
                         const SizedBox(width: 16),
                         Expanded(
                           child: Text(
-                            'Estimate your CO2 emissions based on your car specifications and usage using our accurate database and ML engine.',
+                            'AI vehicle lookup is temporarily unavailable while the backend service is being configured. Existing emission logs remain safe.',
                             style: AppTextStyles.bodySmall.copyWith(
                               color: context.h.textPrimary,
                               height: 1.4,

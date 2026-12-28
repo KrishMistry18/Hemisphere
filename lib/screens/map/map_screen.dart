@@ -12,7 +12,6 @@ import '../../models/map_marker.dart';
 import '../../models/neighborhood.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/marker_info_sheet.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../widgets/tab_entry_animator.dart';
 

@@ -71,6 +71,17 @@ google-services.json
 GoogleService-Info.plist
 .firebase/
 .firebaserc
+*service-account*.json
+firebase-adminsdk-*.json
+
+# Environment files & private keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Build & Release configuration
 *.jks
