@@ -169,7 +169,7 @@ flutter pub get
 flutter analyze
 flutter test
 
-# Firestore security rules emulator tests (45 rules checks + 2 backfill checks)
+# Firestore security rules emulator tests (88 rules checks + 2 backfill checks)
 firebase emulators:exec --only firestore --project hemisphere-rules-local-test "node scripts/test_firestore_rules.js"
 
 # Web build (no .env required)
@@ -181,6 +181,24 @@ flutter build apk --debug
 # Deploy Firestore rules & composite indexes (requires explicit project approval)
 firebase deploy --only firestore:rules,firestore:indexes --project neighbourhood-hub-bbb75
 ```
+
+---
+
+## Emissions Estimation Formula & Assumptions
+
+On web (and as the transparent native fallback), `EmissionsCalculator` computes **illustrative heuristic tailpipe CO₂ estimates** (not certified regulatory or lifecycle figures):
+
+| Fuel Type | Illustrative Base Factor (`g CO₂/km`, 2.0 L ref.) | Reference Context |
+| --- | ---: | --- |
+| Petrol / Gasoline | `165` | UK DESNZ medium petrol ~`174 g CO₂e/km`; U.S. EPA existing fleet avg ~`255 g/km` (incl. light trucks) |
+| Diesel | `155` | UK DESNZ medium diesel ~`172 g CO₂e/km` |
+| Hybrid | `105` | UK DESNZ medium hybrid ~`117 g CO₂e/km` |
+| Ethanol / E85 | `140` | Illustrative heuristic (varies widely by blend & feedstock) |
+| Electric (BEV) | `0` | Direct **tailpipe** CO₂ only; excludes upstream grid & lifecycle emissions (cf. UK DESNZ BEV ~`30 g CO₂e/km` lifecycle/grid basis) |
+
+- **Engine scaling (illustrative heuristic):** `engineScale = 0.65 + (clamp(engineSizeL, 0.1, 8.0) / 2.0) * 0.35` (`1.00` at `2.0 L`).
+- **Age adjustment (illustrative heuristic, NOT an ML model):** `1.0 + clamp((currentYear - vehicleYear) * 0.01, 0.0, 0.40)` for combustion vehicles (`1.0` for BEVs).
+- **Sources:** [U.S. EPA — Greenhouse Gas Emissions from a Typical Passenger Vehicle](https://www.epa.gov/greenvehicles/greenhouse-gas-emissions-typical-passenger-vehicle) · [UK DESNZ — Government Conversion Factors for Company Reporting](https://www.gov.uk/government/collections/government-conversion-factors-for-company-reporting).
 
 ---
 

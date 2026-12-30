@@ -84,10 +84,19 @@ All seven audit phases have been remediated with verified local evidence across 
 | --- | --- | --- |
 | Static analysis | `flutter analyze` | **0 errors**, 20 pre-existing warnings/infos |
 | Unit & widget tests | `flutter test` | **16/16 passed** (`TEST_EXIT=0`) |
-| Firestore rules & backfill tests | `firebase emulators:exec --only firestore --project hemisphere-rules-local-test "node scripts/test_firestore_rules.js"` | **45/45 rules tests passed**, **2/2 backfill projection tests passed** (`RULES_EXIT=0`) |
-| Clean web release build | `flutter build web` | **Passed** (`WEB_REBUILD_EXIT=0`, Wasm dry run succeeded, `assets/.env` absent, zero `GROQ_API_KEY` / `api.groq.com` / `MAPBOX_ACCESS_TOKEN` / `12.9716` in `main.dart.js`) |
+| Firestore rules & backfill tests | `firebase emulators:exec --only firestore --project hemisphere-rules-local-test "node scripts/test_firestore_rules.js"` | **88/88 rules tests passed**, **2/2 backfill projection tests passed** (`RULES_EXIT=0`) |
+| Production schema compatibility (read-only) | Admin SDK keys/type check on `neighbourhood-hub-bbb75` | **100% compatible** (`events: 4`, `resources: 4`, `hobbies: 4`, `feed: 3`, `map_markers: 7`, `user_emissions: 0`, `public_profiles: 11`; 0 extra keys, 0 missing required fields, 0 bad timestamps, 0 bad coords, 0 impersonation names) — **no production migration needed** |
+| Clean web release build | `flutter build web` | **Passed** (`WEB_EXIT=0`, Wasm dry run succeeded, `assets/.env` absent, zero `GROQ_API_KEY` / `api.groq.com` / `MAPBOX_ACCESS_TOKEN` / `12.9716` in `main.dart.js`) |
 | Native Android debug build | `flutter build apk --debug --android-skip-build-dependency-validation` | **Passed** (`ANDROID_BUILD_EXIT=0`, 332.47 MB APK; verified `libtensorflowlite_jni.so` + GPU JNI packaged for `arm64-v8a`, `armeabi-v7a`, `x86_64`, plus all 4 `.tflite` assets) |
-| Headless Chromium QA (1440×900 & 390×844) | `node run_qa.js` (against local `build/web` server) | **Passed** (`CONSOLE_ERRORS=0`, `PAGE_ERRORS=0`; real screenshots saved under `docs/screenshots/`) |
+| Headless Chromium QA (1440×900 & 390×844) | `node run_qa.js` & `node run_qa_co2.js` | **Passed** (`CONSOLE_ERRORS=0`, `PAGE_ERRORS=0`; verified `2.39 kg CO₂` subscript glyph renders cleanly on web; shortened mobile `ChoiceChip` labels to prevent clipping on 390px screens) |
+
+---
+
+## Final Targeted Patch (Post-`6a159ab`)
+
+- **Full-document Firestore validation on both `create` and `update`:** Added reusable validators (`validPublicProfile`, `validEmission`, `validEvent`, `validResourceOrHobby`, `validFeedPost`, `validMapMarker`) enforcing `hasOnly` allowlists, required fields, types, string lengths, explicit `optionalCoords` pair parentheses, `is timestamp` checks, numeric bounds, immutable ownership/timestamps (`createdBy`, `userId`, `timestamp`, `postedAt`), and authority-impersonation rejection on `displayName`, `organizer`, `ownerName`, `authorName`, and `reportedBy`.
+- **Chat timestamp validation:** Required `messages.timestamp is timestamp` on create and validated `chats.lastMessageAt` type on update.
+- **Emissions formula & reference citations:** Documented deterministic tailpipe factors (`petrol: 165`, `diesel: 155`, `hybrid: 105`, `ethanolE85: 140`, `electric: 0 g/km`), engine-size scaling (`0.65 + (clamp(engineSizeL, 0.1, 8.0) / 2.0) * 0.35`), and `+1%/yr` age heuristic (capped at `+40%`) as **illustrative heuristic estimates** — not scientific or regulatory figures — alongside reference context from the U.S. EPA and UK DESNZ. Preserved `0 g/km` tailpipe CO₂ for BEVs, explicitly distinct from upstream/lifecycle emissions.
 
 ---
 

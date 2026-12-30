@@ -1,10 +1,25 @@
 /// Pure-Dart, API-free emissions estimator used on Web and as the transparent
 /// fallback whenever native TFLite models are unavailable or uncalibrated.
 ///
-/// IMPORTANT TRANSPARENCY NOTE:
-/// This estimator uses deterministic reference tailpipe emission factors scaled
-/// by engine displacement and an optional, explicitly disclosed age adjustment
-/// heuristic. It is NOT a certified emissions inventory or regulatory measurement.
+/// FORMULA & ASSUMPTIONS (ILLUSTRATIVE HEURISTIC ESTIMATES ONLY):
+///   baseFactor (g CO₂/km, illustrative mid-size car reference):
+///     - petrol:     165 g/km   (illustrative; cf. UK DESNZ medium petrol ~174 g/km, EPA fleet avg ~255 g/km incl. light trucks)
+///     - diesel:     155 g/km   (illustrative; cf. UK DESNZ medium diesel ~172 g/km)
+///     - hybrid:     105 g/km   (illustrative; cf. UK DESNZ medium hybrid ~117 g/km)
+///     - ethanolE85: 140 g/km   (illustrative heuristic; varies widely with blend & feedstock)
+///     - electric:     0 g/km   (direct tailpipe CO₂ only; excludes upstream grid & lifecycle emissions)
+///   engineScale = 0.65 + (clamp(engineSizeL, 0.1, 8.0) / 2.0) * 0.35
+///     (equals 1.00 at 2.0 L; illustrative heuristic, NOT empirically fitted)
+///   ageMultiplier = 1.0 + clamp((referenceYear - vehicleYear) * 0.01, 0.0, 0.40)
+///     (illustrative +1%/yr heuristic for combustion vehicles, capped at +40%; NOT an ML model)
+///
+/// Reference context:
+///   - U.S. EPA Greenhouse Gas Emissions from a Typical Passenger Vehicle:
+///     https://www.epa.gov/greenvehicles/greenhouse-gas-emissions-typical-passenger-vehicle
+///   - UK DESNZ Government Greenhouse Gas Conversion Factors (passenger cars):
+///     https://www.gov.uk/government/collections/government-conversion-factors-for-company-reporting
+///
+/// NOT a certified emissions inventory, lifecycle assessment, or regulatory figure.
 enum VehicleFuelType {
   petrol,
   diesel,

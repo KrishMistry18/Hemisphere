@@ -361,7 +361,7 @@ class _EmissionLoggerScreenState extends State<EmissionLoggerScreen> {
                   children: [
                     Expanded(
                       child: ChoiceChip(
-                        label: const Text('Direct Distance (km)'),
+                        label: const Text('Distance (km)'),
                         selected: _useDirectDistance,
                         selectedColor: AppColors.yellow,
                         onSelected: (_) =>
@@ -371,7 +371,7 @@ class _EmissionLoggerScreenState extends State<EmissionLoggerScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: ChoiceChip(
-                        label: const Text('Estimate from Time'),
+                        label: const Text('From Time'),
                         selected: !_useDirectDistance,
                         selectedColor: AppColors.yellow,
                         onSelected: (_) =>
