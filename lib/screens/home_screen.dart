@@ -1,11 +1,13 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
+
+import '../providers/demo_mode_provider.dart';
 import '../theme/app_theme.dart';
-import 'map/map_screen.dart';
+import 'auth/login_screen.dart';
 import 'community/community_screen.dart';
-import 'report/report_screen.dart';
 import 'inbox/inbox_screen.dart';
+import 'map/map_screen.dart';
 import 'profile/profile_screen.dart';
+import 'report/report_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -33,27 +35,93 @@ class _HomeScreenState extends State<HomeScreen> {
     ProfileScreen(),
   ];
 
+  void _exitDemo() {
+    DemoModeProvider.instance.exitDemo();
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final colors = context.h;
-
     return Scaffold(
-      body: IndexedStack(index: _currentIndex, children: _screens),
+      body: ValueListenableBuilder<bool>(
+        valueListenable: DemoModeProvider.instance,
+        builder: (context, isDemo, _) {
+          return Column(
+            children: [
+              if (isDemo)
+                Material(
+                  color: AppColors.yellow,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 6,
+                      ),
+                      decoration: const BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(color: AppColors.black, width: 2),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.science_rounded,
+                            color: AppColors.black,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'DEMO MODE — Fictional sample data only. No real alerts or writes.',
+                              style: AppTextStyles.caption.copyWith(
+                                color: AppColors.black,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _exitDemo,
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              minimumSize: const Size(0, 28),
+                              foregroundColor: AppColors.black,
+                            ),
+                            child: const Text(
+                              'Exit Demo',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: IndexedStack(index: _currentIndex, children: _screens),
+              ),
+            ],
+          );
+        },
+      ),
       extendBody: true,
       bottomNavigationBar: SizedBox(
         height: 69 + MediaQuery.of(context).padding.bottom,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // Nav bar background
             Positioned.fill(
               child: Container(
-                decoration: BoxDecoration(
+                decoration: const BoxDecoration(
                   color: AppColors.white,
                   border: Border(
                     top: BorderSide(color: AppColors.black, width: 2.0),
                   ),
-                  boxShadow: const [
+                  boxShadow: [
                     BoxShadow(
                       color: AppColors.black,
                       blurRadius: 0,
@@ -63,7 +131,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
-            // Nav items row
             Positioned(
               top: 0,
               left: 0,
@@ -95,7 +162,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       }),
                     ),
                   ),
-                  const SizedBox(width: 72), // Space for center button
+                  const SizedBox(width: 72),
                   Expanded(
                     child: _NavItem(
                       icon: Icons.send_outlined,
@@ -123,7 +190,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
-            // Floating center report button
             Positioned(
               top: -18,
               left: 0,
@@ -132,7 +198,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: _ReportNavButton(
                   isActive: _currentIndex == 2,
                   onTap: () => setState(() {
-                    // If we are already on the Report screen, tap to return to Map (Index 0)
                     final nextIndex = _currentIndex == 2 ? 0 : 2;
                     _currentIndex = nextIndex;
                     HomeScreen.currentTabNotifier.value = nextIndex;
@@ -216,7 +281,7 @@ class _ReportNavButton extends StatelessWidget {
             BoxShadow(
               color: AppColors.black,
               blurRadius: 0,
-              offset: Offset(3, 3), // Sharp bento drop shadow
+              offset: Offset(3, 3),
             ),
           ],
         ),

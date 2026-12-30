@@ -160,8 +160,14 @@ class FirestoreService extends ChangeNotifier {
     required String year,
     required double daysUsed,
     required double hoursPerDay,
+    double? distanceKm,
+    String? fuelType,
+    String? method,
   }) async {
-    if (_uid == null) return;
+    if (_uid == null) throw StateError('Sign in required to save emission logs.');
+    if (!totalEmissionGrams.isFinite || totalEmissionGrams < 0) {
+      throw ArgumentError('Emission value must be finite and non-negative.');
+    }
     await _emissionsCol.add({
       'userId': _uid,
       'timestamp': FieldValue.serverTimestamp(),
@@ -170,6 +176,9 @@ class FirestoreService extends ChangeNotifier {
       'vehicleYear': year,
       'daysUsed': daysUsed,
       'hoursPerDay': hoursPerDay,
+      if (distanceKm != null && distanceKm.isFinite) 'distanceKm': distanceKm,
+      if (fuelType != null) 'fuelType': fuelType,
+      if (method != null) 'method': method,
     });
   }
 
@@ -666,18 +675,24 @@ class FirestoreService extends ChangeNotifier {
   }
 
   Future<void> sendMessage(String chatId, String text) async {
-    if (_uid == null) return;
+    if (_uid == null) throw StateError('Sign in required to send messages.');
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
     final user = FirebaseAuth.instance.currentUser;
-    await _chatsCol.doc(chatId).collection('messages').add({
+    final chatRef = _chatsCol.doc(chatId);
+    final msgRef = chatRef.collection('messages').doc();
+    final batch = _db.batch();
+    batch.set(msgRef, {
       'senderId': _uid,
-      'senderName': user?.displayName ?? 'Me',
-      'text': text,
+      'senderName': user?.displayName ?? 'Community Member',
+      'text': trimmed,
       'timestamp': FieldValue.serverTimestamp(),
     });
-    await _chatsCol.doc(chatId).update({
-      'lastMessage': text,
+    batch.update(chatRef, {
+      'lastMessage': trimmed,
       'lastMessageAt': FieldValue.serverTimestamp(),
     });
+    await batch.commit();
   }
 
   // =========================================================================
@@ -728,11 +743,14 @@ class FirestoreService extends ChangeNotifier {
     });
   }
 
-  Future<void> addReportAndFeed({
+  Future<String> addReportAndFeed({
     required String? neighborhoodId,
     required MapMarkerData markerData,
     required FeedPost feedData,
   }) async {
+    if (_uid == null) {
+      throw StateError('You must be signed in to submit a community report.');
+    }
     final batch = _db.batch();
 
     final feedRef = _feedCol.doc();
@@ -764,5 +782,6 @@ class FirestoreService extends ChangeNotifier {
     });
 
     await batch.commit();
+    return feedRef.id;
   }
 }

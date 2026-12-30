@@ -1,213 +1,171 @@
 import 'package:flutter/material.dart';
+
 import '../../theme/app_theme.dart';
 import 'report_form_screen.dart';
 
-class ReportConfirmationScreen extends StatefulWidget {
+class ReportConfirmationScreen extends StatelessWidget {
   final ReportType reportType;
   final double latitude;
   final double longitude;
+  final ReportLocationSource locationSource;
   final String detectedClass;
+  final String classificationMode;
+  final String reportId;
+  final bool isDemoSimulation;
 
   const ReportConfirmationScreen({
     super.key,
     required this.reportType,
     required this.latitude,
     required this.longitude,
+    required this.locationSource,
     required this.detectedClass,
+    required this.classificationMode,
+    required this.reportId,
+    this.isDemoSimulation = false,
   });
 
   @override
-  State<ReportConfirmationScreen> createState() =>
-      _ReportConfirmationScreenState();
-}
-
-class _ReportConfirmationScreenState extends State<ReportConfirmationScreen>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _scaleAnimation;
-  late Animation<double> _fadeAnimation;
-
-  bool get isAccident => widget.reportType == ReportType.accident;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
-    _scaleAnimation = CurvedAnimation(
-      parent: _controller,
-      curve: Curves.elasticOut,
-    );
-    _fadeAnimation = CurvedAnimation(
-      parent: _controller,
-      curve: Curves.easeIn,
-    );
-    _controller.forward();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    bool isConstruction = widget.detectedClass == 'construction';
+    final locationLabel = locationSource == ReportLocationSource.gps
+        ? 'GPS-confirmed'
+        : 'Manually selected';
+
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            children: [
-              const Spacer(flex: 2),
-              // Animated icon
-              ScaleTransition(
-                scale: _scaleAnimation,
-                child: Container(
-                  width: 120,
-                  height: 120,
-                  decoration: BoxDecoration(
-                    color: (isAccident ? AppColors.red : AppColors.green)
-                        .withValues(alpha: 0.15),
-                    shape: BoxShape.circle,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                children: [
+                  const SizedBox(height: 24),
+                  Container(
+                    width: 96,
+                    height: 96,
+                    decoration: BoxDecoration(
+                      color: (isDemoSimulation ? AppColors.yellow : AppColors.green)
+                          .withValues(alpha: 0.18),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: AppColors.black, width: 2),
+                    ),
+                    child: Icon(
+                      isDemoSimulation
+                          ? Icons.science_rounded
+                          : Icons.check_circle_rounded,
+                      color: isDemoSimulation ? AppColors.black : AppColors.green,
+                      size: 54,
+                    ),
                   ),
-                  child: Icon(
-                    Icons.check_circle_rounded,
-                    color: isAccident ? AppColors.red : AppColors.green,
-                    size: 72,
+                  const SizedBox(height: 24),
+                  Text(
+                    isDemoSimulation
+                        ? 'Demo Report Simulated'
+                        : 'Community Report Saved',
+                    style: AppTextStyles.displayMedium
+                        .copyWith(color: context.h.textPrimary),
+                    textAlign: TextAlign.center,
                   ),
-                ),
-              ),
-              const SizedBox(height: 32),
-              FadeTransition(
-                opacity: _fadeAnimation,
-                child: Column(
-                  children: [
-                    Text(
-                      'Report Submitted!',
-                      style: AppTextStyles.displayLarge.copyWith(color: context.h.textPrimary),
+                  const SizedBox(height: 10),
+                  Text(
+                    isDemoSimulation
+                        ? 'No Firestore document was created and no real users were notified.'
+                        : 'What Hemisphere actually recorded:',
+                    style: AppTextStyles.bodyMedium
+                        .copyWith(color: context.h.textSecondary),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 24),
+                  _InfoRowCard(
+                    icon: Icons.location_on_rounded,
+                    title: 'Community Map Marker',
+                    subtitle: isDemoSimulation
+                        ? 'Simulated pin only (not persisted)'
+                        : 'Saved atomically to Firestore map_markers',
+                    color: AppColors.yellow,
+                  ),
+                  const SizedBox(height: 10),
+                  _InfoRowCard(
+                    icon: Icons.feed_rounded,
+                    title: 'Community Feed Post',
+                    subtitle: isDemoSimulation
+                        ? 'Simulated post only (not persisted)'
+                        : 'Published under your account name (not as an official alert)',
+                    color: AppColors.green,
+                  ),
+                  const SizedBox(height: 10),
+                  _InfoRowCard(
+                    icon: Icons.category_rounded,
+                    title: 'Category: ${detectedClass[0].toUpperCase()}${detectedClass.substring(1)}',
+                    subtitle: classificationMode,
+                    color: const Color(0xFF2196F3),
+                  ),
+                  const SizedBox(height: 16),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: AppColors.red.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppColors.red, width: 1.5),
+                    ),
+                    child: Text(
+                      'Important: Hospitals, police, ambulances, and municipal authorities are NOT automatically notified by Hemisphere. For urgent emergencies, contact local emergency services directly.',
+                      style: AppTextStyles.caption.copyWith(
+                        color: context.h.textPrimary,
+                        height: 1.4,
+                      ),
                       textAlign: TextAlign.center,
                     ),
-                    const SizedBox(height: 12),
-                    Text(
-                      isAccident
-                          ? (isConstruction 
-                              ? 'Construction Alert Broadcasted!' 
-                              : 'Your accident report has been routed to:')
-                          : 'Your waste report has been routed to:',
-                      style: AppTextStyles.bodyMedium.copyWith(color: context.h.textSecondary),
-                      textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 16),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: context.h.card,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.black, width: 1.5),
                     ),
-                    const SizedBox(height: 24),
-                    // Routing info cards
-                    if (isAccident)
-                        ...(isConstruction ? [
-                            _RoutingCard(
-                              icon: Icons.people_rounded,
-                              title: 'Nearby Residents',
-                              subtitle: 'Alert pushed to neighbors within 1 km',
-                              color: const Color(0xFF2196F3),
-                            ),
-                            const SizedBox(height: 10),
-                            _RoutingCard(
-                              icon: Icons.map_rounded,
-                              title: 'Alternative Routes',
-                              subtitle: 'Map updated to suggest alternative roads',
-                              color: AppColors.green,
-                            ),
-                          ] : [
-                            _RoutingCard(
-                              icon: Icons.local_hospital_rounded,
-                              title: 'Nearest Hospital',
-                              subtitle: 'Emergency response team alerted',
-                              color: AppColors.red,
-                            ),
-                            const SizedBox(height: 10),
-                            _RoutingCard(
-                              icon: Icons.local_police_rounded,
-                              title: 'Traffic Police',
-                              subtitle: 'Patrol unit notified for area management',
-                              color: AppColors.yellow,
-                            ),
-                            const SizedBox(height: 10),
-                            _RoutingCard(
-                              icon: Icons.people_rounded,
-                              title: 'Nearby Residents',
-                              subtitle: 'Alert pushed to neighbors within 1 km',
-                              color: const Color(0xFF2196F3),
-                            ),
-                          ])
-                    else ...[
-                            _RoutingCard(
-                              icon: Icons.cleaning_services_rounded,
-                              title: 'Municipal Cleaning Staff',
-                              subtitle: 'Assigned for immediate cleanup action',
-                              color: AppColors.yellow,
-                            ),
-                            const SizedBox(height: 10),
-                            _RoutingCard(
-                              icon: Icons.admin_panel_settings_rounded,
-                              title: 'Ward Officer',
-                              subtitle: 'Civic authority notified for oversight',
-                              color: AppColors.green,
-                            ),
-                          ],
-                    const SizedBox(height: 24),
-                    // Location
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: context.h.card,
-                        borderRadius: BorderRadius.circular(12),
+                    child: Column(
+                      children: [
+                        Text(
+                          '${latitude.toStringAsFixed(6)}, ${longitude.toStringAsFixed(6)} ($locationLabel)',
+                          style: AppTextStyles.bodySmall
+                              .copyWith(color: context.h.textPrimary),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Reference ID: $reportId',
+                          style: AppTextStyles.caption
+                              .copyWith(color: context.h.textCaption),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 28),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 54,
+                    child: ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(context).popUntil((route) => route.isFirst);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.yellow,
+                        foregroundColor: AppColors.black,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: const BorderSide(color: AppColors.black, width: 2),
+                        ),
                       ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(Icons.location_on,
-                              color: AppColors.grey400, size: 16),
-                          const SizedBox(width: 6),
-                          Text(
-                            '${widget.latitude.toStringAsFixed(6)}, ${widget.longitude.toStringAsFixed(6)}',
-                            style: AppTextStyles.bodySmall,
-                          ),
-                        ],
-                      ),
+                      child: const Text('Done'),
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Report ID: #HEM${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
-                      style: AppTextStyles.caption.copyWith(color: context.h.textCaption),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              const Spacer(flex: 3),
-              // Done button
-              SizedBox(
-                width: double.infinity,
-                height: 56,
-                child: ElevatedButton(
-                  onPressed: () {
-                    Navigator.of(context).popUntil((route) => route.isFirst);
-                  },
-                  child: const Text('Done'),
-                ),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                height: 56,
-                child: OutlinedButton(
-                  onPressed: () {
-                    Navigator.of(context).popUntil((route) => route.isFirst);
-                  },
-                  child: const Text('Track Status'),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -215,13 +173,13 @@ class _ReportConfirmationScreenState extends State<ReportConfirmationScreen>
   }
 }
 
-class _RoutingCard extends StatelessWidget {
+class _InfoRowCard extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
   final Color color;
 
-  const _RoutingCard({
+  const _InfoRowCard({
     required this.icon,
     required this.title,
     required this.subtitle,
@@ -235,32 +193,37 @@ class _RoutingCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: context.h.card,
         borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(color: context.h.cardShadow, blurRadius: 4, offset: const Offset(0, 1)),
-        ],
+        border: Border.all(color: AppColors.black, width: 1.5),
       ),
       child: Row(
         children: [
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.15),
+              color: color.withValues(alpha: 0.2),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(icon, color: color, size: 22),
+            child: Icon(icon, color: AppColors.black, size: 22),
           ),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: AppTextStyles.labelLarge.copyWith(fontSize: 13, color: context.h.textPrimary)),
+                Text(
+                  title,
+                  style: AppTextStyles.labelLarge
+                      .copyWith(fontSize: 13, color: context.h.textPrimary),
+                ),
                 const SizedBox(height: 2),
-                Text(subtitle, style: AppTextStyles.caption.copyWith(color: context.h.textCaption)),
+                Text(
+                  subtitle,
+                  style: AppTextStyles.caption
+                      .copyWith(color: context.h.textSecondary),
+                ),
               ],
             ),
           ),
-          const Icon(Icons.check_circle, color: AppColors.green, size: 20),
         ],
       ),
     );

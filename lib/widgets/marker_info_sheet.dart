@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:http/http.dart' as http;
 import '../models/map_marker.dart';
+import '../providers/demo_mode_provider.dart';
 import '../theme/app_theme.dart';
 import '../services/auth_service.dart';
 import '../services/firestore_service.dart';
@@ -35,6 +36,7 @@ class _MarkerInfoSheetState extends State<MarkerInfoSheet> {
 
     // If it was saved improperly as 'You' by another testing user/dummy account,
     // resolve it backwards using their createdBy uid.
+    if (DemoModeProvider.instance.isDemoMode) return;
     if (reportedBy == 'You' && createdBy != null) {
       try {
         final profile = await FirestoreService.instance.getPublicProfile(createdBy);

@@ -29,6 +29,18 @@ service cloud.firestore {
       return val is list && val.size() == val.toSet().size();
     }
 
+    function validCoordinates(lat, lng) {
+      return lat is number
+        && lng is number
+        && lat >= -90 && lat <= 90
+        && lng >= -180 && lng <= 180;
+    }
+
+    function isImpersonatingAuthority(name) {
+      return name is string
+        && name.lower().matches('.*(system alert|municipal|police|hospital|ambulance|ward officer|emergency service|bmc).*');
+    }
+
     function isSingleUidToggle(field) {
       let oldList = resource.data.get(field, []);
       let newList = request.resource.data.get(field, []);
@@ -59,10 +71,16 @@ service cloud.firestore {
     function validPublicProfileTypes(userId, data) {
       return data.userId == userId
         && data.displayName is string
+        && data.displayName.size() <= 80
+        && !isImpersonatingAuthority(data.displayName)
         && data.photoUrl is string
+        && data.photoUrl.size() <= 500
         && data.bio is string
+        && data.bio.size() <= 300
         && isUniqueStringList(data.followers)
-        && isUniqueStringList(data.following);
+        && data.followers.size() <= 500
+        && isUniqueStringList(data.following)
+        && data.following.size() <= 500;
     }
 
     function isChatParticipant(chatId) {
@@ -70,6 +88,18 @@ service cloud.firestore {
       return isSignedIn()
         && exists(chatPath)
         && request.auth.uid in get(chatPath).data.participants;
+    }
+
+    function optionalString(data, key, maxLen) {
+      return !(key in data)
+        || data[key] == null
+        || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optionalCoords(data, latKey, lngKey) {
+      return (!(latKey in data) || data[latKey] == null)
+        && (!(lngKey in data) || data[lngKey] == null)
+        || validCoordinates(data[latKey], data[lngKey]);
     }
 
     // Private user profiles (contains email, phone, emergencyContact, home GPS).
@@ -103,14 +133,24 @@ service cloud.firestore {
       allow delete: if isOwner(userId);
     }
 
-    // Private user emission logs — strictly scoped to owning userId.
+    // Private user emission logs — strictly scoped to owning userId with numeric bounds.
     match /user_emissions/{docId} {
       allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isSignedIn()
-        && request.resource.data.userId == request.auth.uid;
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.totalEmissionGrams is number
+        && request.resource.data.totalEmissionGrams >= 0
+        && request.resource.data.totalEmissionGrams <= 1000000000
+        && optionalString(request.resource.data, 'vehicleModel', 120)
+        && optionalString(request.resource.data, 'vehicleYear', 10)
+        && optionalString(request.resource.data, 'fuelType', 40)
+        && optionalString(request.resource.data, 'method', 120);
       allow update: if isSignedIn()
         && resource.data.userId == request.auth.uid
-        && request.resource.data.userId == request.auth.uid;
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.totalEmissionGrams is number
+        && request.resource.data.totalEmissionGrams >= 0
+        && request.resource.data.totalEmissionGrams <= 1000000000;
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
     }
 
@@ -128,7 +168,8 @@ service cloud.firestore {
         && request.auth.uid in resource.data.participants
         && request.resource.data.participants == resource.data.participants
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['lastMessage', 'lastMessageAt']);
+             .hasOnly(['lastMessage', 'lastMessageAt'])
+        && optionalString(request.resource.data, 'lastMessage', 2000);
       allow delete: if isSignedIn()
         && request.auth.uid in resource.data.participants;
 
@@ -137,18 +178,28 @@ service cloud.firestore {
         allow create: if isChatParticipant(chatId)
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.text is string
-          && request.resource.data.text.size() > 0;
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000;
         allow update, delete: if false;
       }
     }
 
     // Community-visible events.
-    // Only the creator may edit event details or delete.
-    // Other signed-in users may only toggle their own UID in `joinedBy`
-    // and update `attendees` to match `joinedBy.size()`.
     match /events/{docId} {
       allow read: if true;
       allow create: if hasValidCreator()
+        && request.resource.data.keys().hasOnly([
+          'title', 'description', 'organizer', 'dateTime', 'location',
+          'category', 'attendees', 'maxAttendees', 'neighborhoodId',
+          'latitude', 'longitude', 'createdBy', 'joinedBy'
+        ])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 140
+        && optionalString(request.resource.data, 'description', 1000)
+        && optionalString(request.resource.data, 'organizer', 80)
+        && !isImpersonatingAuthority(request.resource.data.get('organizer', ''))
+        && optionalCoords(request.resource.data, 'latitude', 'longitude')
         && request.resource.data.joinedBy is list
         && request.resource.data.joinedBy.size() == 0;
       allow update: if (isDocOwner() && creatorUnchanged())
@@ -164,7 +215,16 @@ service cloud.firestore {
     // Community-visible shared resources.
     match /resources/{docId} {
       allow read: if true;
-      allow create: if hasValidCreator();
+      allow create: if hasValidCreator()
+        && request.resource.data.keys().hasOnly([
+          'title', 'description', 'ownerName', 'ownerAvatar', 'category',
+          'isAvailable', 'postedAt', 'neighborhoodId', 'latitude', 'longitude',
+          'createdBy'
+        ])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 140
+        && optionalString(request.resource.data, 'description', 1000)
+        && optionalCoords(request.resource.data, 'latitude', 'longitude');
       allow update: if isDocOwner() && creatorUnchanged();
       allow delete: if isDocOwner();
     }
@@ -172,24 +232,55 @@ service cloud.firestore {
     // Community-visible hobbies.
     match /hobbies/{docId} {
       allow read: if true;
-      allow create: if hasValidCreator();
+      allow create: if hasValidCreator()
+        && request.resource.data.keys().hasOnly([
+          'title', 'description', 'ownerName', 'ownerAvatar', 'category',
+          'isAvailable', 'postedAt', 'neighborhoodId', 'latitude', 'longitude',
+          'createdBy'
+        ])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 140
+        && optionalString(request.resource.data, 'description', 1000)
+        && optionalCoords(request.resource.data, 'latitude', 'longitude');
       allow update: if isDocOwner() && creatorUnchanged();
       allow delete: if isDocOwner();
     }
 
-    // Community-visible feed posts and incident alerts.
+    // Community-visible feed posts — blocks impersonating official alerts/authorities.
     match /feed/{docId} {
       allow read: if true;
-      allow create: if hasValidCreator();
-      allow update: if isDocOwner() && creatorUnchanged();
+      allow create: if hasValidCreator()
+        && request.resource.data.keys().hasOnly([
+          'authorName', 'authorAvatar', 'content', 'type', 'timestamp',
+          'likes', 'comments', 'location', 'neighborhoodId', 'createdBy'
+        ])
+        && request.resource.data.authorName is string
+        && request.resource.data.authorName.size() <= 80
+        && !isImpersonatingAuthority(request.resource.data.authorName)
+        && request.resource.data.content is string
+        && request.resource.data.content.size() > 0
+        && request.resource.data.content.size() <= 1200;
+      allow update: if isDocOwner() && creatorUnchanged()
+        && !isImpersonatingAuthority(request.resource.data.authorName);
       allow delete: if isDocOwner();
     }
 
-    // Community-visible map markers.
+    // Community-visible map markers — enforces valid coordinates and blocks authority impersonation.
     match /map_markers/{docId} {
       allow read: if true;
-      allow create: if hasValidCreator();
-      allow update: if isDocOwner() && creatorUnchanged();
+      allow create: if hasValidCreator()
+        && request.resource.data.keys().hasOnly([
+          'title', 'description', 'lat', 'lng', 'type', 'timestamp',
+          'reportedBy', 'neighborhoodId', 'createdBy'
+        ])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 140
+        && optionalString(request.resource.data, 'description', 1000)
+        && validCoordinates(request.resource.data.lat, request.resource.data.lng)
+        && !isImpersonatingAuthority(request.resource.data.get('reportedBy', ''));
+      allow update: if isDocOwner() && creatorUnchanged()
+        && validCoordinates(request.resource.data.lat, request.resource.data.lng)
+        && !isImpersonatingAuthority(request.resource.data.get('reportedBy', ''));
       allow delete: if isDocOwner();
     }
 

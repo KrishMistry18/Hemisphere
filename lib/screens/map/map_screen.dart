@@ -6,6 +6,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
+import '../../data/demo_data.dart';
+import '../../providers/demo_mode_provider.dart';
 import '../../services/firestore_service.dart';
 import '../../providers/map_provider.dart';
 import '../../models/map_marker.dart';
@@ -63,9 +65,11 @@ class _MapScreenState extends State<MapScreen>
     
     MapProvider.instance.addListener(_onMapProviderChanged);
     
-    // Auto-fetch location on map screen load
+    // Auto-fetch location on map screen load (skip GPS prompt in Demo Mode)
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _fetchLocation();
+      if (!DemoModeProvider.instance.isDemoMode) {
+        _fetchLocation();
+      }
     });
   }
 
@@ -157,6 +161,11 @@ class _MapScreenState extends State<MapScreen>
   }
 
   Future<void> _handleHomeButton() async {
+    if (DemoModeProvider.instance.isDemoMode) {
+      _mapController.move(DemoData.center, 14.0);
+      _showSnack('Demo Mode: centered on fictional Demo Harbor neighborhood.');
+      return;
+    }
     final profile = await FirestoreService.instance.getProfile();
     final hasHome = profile != null && profile['homeLatitude'] != null;
 
@@ -523,9 +532,13 @@ class _MapScreenState extends State<MapScreen>
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.hemisphere.app',
             ),
-            // Incident / Event Markers
+            // Incident / Event Markers (isolated DemoData in Demo Mode)
             StreamBuilder<List<MapMarkerData>>(
-              stream: FirestoreService.instance.mapMarkersStream(neighborhoodId: MapProvider.instance.currentNeighborhoodId),
+              stream: DemoModeProvider.instance.isDemoMode
+                  ? Stream.value(DemoData.markers)
+                  : FirestoreService.instance.mapMarkersStream(
+                      neighborhoodId: MapProvider.instance.currentNeighborhoodId,
+                    ),
               builder: (context, snapshot) {
                 final allMarkers = snapshot.data ?? [];
                 final filtered = allMarkers.where((m) => _activeFilters.contains(m.type)).toList();
@@ -590,6 +603,28 @@ class _MapScreenState extends State<MapScreen>
               }
             ),
           ],
+        ),
+
+        // ── OpenStreetMap Attribution ─────────────────────────────────────
+        Positioned(
+          left: 8,
+          bottom: 88,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: BoxDecoration(
+              color: AppColors.white.withValues(alpha: 0.88),
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: AppColors.black.withValues(alpha: 0.25)),
+            ),
+            child: const Text(
+              '© OpenStreetMap contributors',
+              style: TextStyle(
+                fontSize: 10,
+                color: AppColors.black,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
         ),
 
         // ── Search Bar + Dropdown ─────────────────────────────────────────

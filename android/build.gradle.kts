@@ -20,6 +20,17 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+// Align Kotlin JVM target with Java target for third-party plugin :tflite_flutter (Java 11).
+subprojects {
+    if (project.name == "tflite_flutter") {
+        tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+            compilerOptions {
+                jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+            }
+        }
+    }
+}
+
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }

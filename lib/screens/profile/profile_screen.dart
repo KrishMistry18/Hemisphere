@@ -2,6 +2,8 @@ import 'dart:math';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import '../../data/demo_data.dart';
+import '../../providers/demo_mode_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../services/auth_service.dart';
 import '../../services/firestore_service.dart';
@@ -28,17 +30,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _loading = true;
   int _refreshCounter = 0;
 
-  User? get _user => AuthService.instance.currentUser;
+  bool get _isDemo => DemoModeProvider.instance.isDemoMode;
 
-  String get _displayName =>
-      _profile?['displayName'] ??
-      _user?.displayName ??
-      _user?.email?.split('@').first ??
-      'User';
+  User? get _user => _isDemo ? null : AuthService.instance.currentUser;
 
-  String get _email => _user?.email ?? _user?.phoneNumber ?? '';
+  String get _displayName => _isDemo
+      ? (DemoData.profile['displayName'] as String)
+      : (_profile?['displayName'] ??
+          _user?.displayName ??
+          _user?.email?.split('@').first ??
+          'User');
 
-  String get _bio => _profile?['bio'] ?? '';
+  String get _email => _isDemo
+      ? 'No personal account (Demo Mode)'
+      : (_user?.email ?? _user?.phoneNumber ?? '');
+
+  String get _bio => _isDemo
+      ? (DemoData.profile['bio'] as String)
+      : (_profile?['bio'] ?? '');
 
   String get _joinedDate {
     DateTime? date;
@@ -92,6 +101,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _loadProfile() async {
+    if (_isDemo) {
+      if (!mounted) return;
+      setState(() {
+        _profile = Map<String, dynamic>.from(DemoData.profile);
+        _loading = false;
+        _refreshCounter++;
+      });
+      return;
+    }
     try {
       // If Firestore isn't ready yet, create the profile first
       await FirestoreService.instance.ensureProfile();
@@ -114,6 +132,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _signOut() async {
+    if (_isDemo) {
+      DemoModeProvider.instance.exitDemo();
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const LoginScreen()),
+        (_) => false,
+      );
+      return;
+    }
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -381,6 +408,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   // Edit Profile button
                                   GestureDetector(
                                     onTap: () {
+                                      if (_isDemo) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('DEMO MODE: Profile editing is disabled.'),
+                                          ),
+                                        );
+                                        return;
+                                      }
                                       Navigator.push(
                                         context,
                                         MaterialPageRoute(
@@ -558,15 +593,56 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
                         // My Activity Section
                         Text(
-                          'My Posts & Activity',
+                          _isDemo ? 'Sample Activity (Demo)' : 'My Posts & Activity',
                           style: AppTextStyles.headlineMedium.copyWith(
                             color: colors.textPrimary,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                         const SizedBox(height: 12),
-                        MyActivityList(refreshTrigger: _refreshCounter),
-                        const SizedBox(height: 24),
+                        if (_isDemo)
+                          ...DemoData.sampleEmissions.map(
+                            (e) => Container(
+                              margin: const EdgeInsets.only(bottom: 10),
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: colors.card,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: AppColors.black, width: 1.5),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '${e['vehicleModel']} (${e['vehicleYear']})',
+                                          style: AppTextStyles.labelLarge
+                                              .copyWith(color: colors.textPrimary),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${e['method']} • ${e['distanceKm']} km',
+                                          style: AppTextStyles.caption
+                                              .copyWith(color: colors.textSecondary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    '${((e['totalEmissionGrams'] as double) / 1000).toStringAsFixed(2)} kg',
+                                    style: AppTextStyles.labelLarge
+                                        .copyWith(color: AppColors.green),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        else
+                          MyActivityList(refreshTrigger: _refreshCounter),
+                        const SizedBox(height: 110),
                       ],
                     ),
                   ),

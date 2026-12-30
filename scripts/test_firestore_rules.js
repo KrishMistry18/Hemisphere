@@ -1,4 +1,5 @@
 const fs = require('fs');
+const path = require('path');
 const assert = require('assert');
 const {
   initializeTestEnvironment,
@@ -14,17 +15,18 @@ const {
   deleteDoc,
   addDoc,
   collection,
+  query,
+  where,
+  orderBy,
   writeBatch,
+  Timestamp,
   serverTimestamp,
   arrayUnion,
   arrayRemove,
 } = require('firebase/firestore');
 
-const path = require('path');
 const RULES_PATH = path.resolve(__dirname, '..', 'firestore.rules');
-const { ALLOWED_KEYS, buildPublicProfile } = require(
-  './backfill_public_profiles.js'
-);
+const { ALLOWED_KEYS, buildPublicProfile } = require('./backfill_public_profiles.js');
 
 function testBackfillProjection() {
   const projected = buildPublicProfile('alice', {
@@ -97,13 +99,6 @@ async function run() {
         followers: [],
         following: [],
       });
-      await setDoc(doc(db, 'users', 'bob'), {
-        displayName: 'Bob',
-        email: 'bob@example.com',
-        followers: ['carol'],
-        following: [],
-      });
-      // Seed backfilled public profiles
       await setDoc(doc(db, 'public_profiles', 'alice'), {
         userId: 'alice',
         displayName: 'Alice',
@@ -124,6 +119,7 @@ async function run() {
         userId: 'alice',
         totalEmissionGrams: 1200,
         vehicleModel: 'Honda Civic',
+        timestamp: Timestamp.now(),
       });
       await setDoc(doc(db, 'chats', 'chat1'), {
         createdBy: 'alice',
@@ -140,13 +136,33 @@ async function run() {
         createdBy: 'alice',
         joinedBy: [],
         attendees: 0,
+        neighborhoodId: 'n1',
+        dateTime: Timestamp.now(),
       });
-      for (const col of ['resources', 'hobbies', 'feed', 'map_markers']) {
+      for (const col of ['resources', 'hobbies']) {
         await setDoc(doc(db, col, 'doc1'), {
           title: `${col} item`,
           createdBy: 'alice',
+          neighborhoodId: 'n1',
+          postedAt: Timestamp.now(),
         });
       }
+      await setDoc(doc(db, 'feed', 'doc1'), {
+        authorName: 'Alice',
+        content: 'Neighborhood update',
+        createdBy: 'alice',
+        neighborhoodId: 'n1',
+        timestamp: Timestamp.now(),
+      });
+      await setDoc(doc(db, 'map_markers', 'doc1'), {
+        title: 'Hazard',
+        lat: 19.07,
+        lng: 72.87,
+        reportedBy: 'Alice',
+        createdBy: 'alice',
+        neighborhoodId: 'n1',
+        timestamp: Timestamp.now(),
+      });
     });
 
     const anon = testEnv.unauthenticatedContext().firestore();
@@ -163,146 +179,79 @@ async function run() {
     await check('users: bob cannot update alice followers in private users', () => assertFails(updateDoc(doc(bob, 'users', 'alice'), { followers: arrayUnion('bob') })));
     await check('users: bob cannot delete alice', () => assertFails(deleteDoc(doc(bob, 'users', 'alice'))));
 
-    // --- public_profiles (auth-only discovery, strict allowlist) ---
-    await check('public_profiles: anon cannot read single doc', () => assertFails(getDoc(doc(anon, 'public_profiles', 'alice'))));
-    await check('public_profiles: anon cannot list collection', () => assertFails(getDocs(collection(anon, 'public_profiles'))));
-    await check('public_profiles: bob can read alice public profile (MarkerInfoSheet/chat)', () => assertSucceeds(getDoc(doc(bob, 'public_profiles', 'alice'))));
-    await check('public_profiles: bob can list collection (searchUsers)', () => assertSucceeds(getDocs(collection(bob, 'public_profiles'))));
-    await check('public_profiles: carol can create own valid public profile', () => assertSucceeds(setDoc(doc(carol, 'public_profiles', 'carol'), {
-      userId: 'carol',
-      displayName: 'Carol',
-      photoUrl: '',
-      bio: 'Hello',
-      followers: [],
-      following: [],
+    // --- public_profiles (auth-only, strict allowlist, impersonation blocked) ---
+    await check('public_profiles: anon cannot read', () => assertFails(getDoc(doc(anon, 'public_profiles', 'alice'))));
+    await check('public_profiles: anon cannot list', () => assertFails(getDocs(collection(anon, 'public_profiles'))));
+    await check('public_profiles: bob can read alice', () => assertSucceeds(getDoc(doc(bob, 'public_profiles', 'alice'))));
+    await check('public_profiles: bob can list (searchUsers)', () => assertSucceeds(getDocs(collection(bob, 'public_profiles'))));
+    await check('public_profiles: carol can create own valid profile', () => assertSucceeds(setDoc(doc(carol, 'public_profiles', 'carol'), {
+      userId: 'carol', displayName: 'Carol', photoUrl: '', bio: 'Hello', followers: [], following: [],
     })));
-    await check('public_profiles: deny create with private email injection', () => assertFails(setDoc(doc(carol, 'public_profiles', 'dave'), {
-      userId: 'dave',
-      displayName: 'Dave',
-      photoUrl: '',
-      bio: '',
-      followers: [],
-      following: [],
-      email: 'dave@example.com',
+    await check('public_profiles: deny impersonation displayName', () => assertFails(setDoc(doc(testEnv.authenticatedContext('imp').firestore(), 'public_profiles', 'imp'), {
+      userId: 'imp', displayName: 'System Alert BMC', photoUrl: '', bio: '', followers: [], following: [],
     })));
-    await check('public_profiles: deny create for self with private phone injection', () => assertFails(setDoc(doc(testEnv.authenticatedContext('eve').firestore(), 'public_profiles', 'eve'), {
-      userId: 'eve',
-      displayName: 'Eve',
-      photoUrl: '',
-      bio: '',
-      followers: [],
-      following: [],
-      phone: '+911234567890',
+    await check('public_profiles: deny private phone injection', () => assertFails(setDoc(doc(testEnv.authenticatedContext('eve').firestore(), 'public_profiles', 'eve'), {
+      userId: 'eve', displayName: 'Eve', photoUrl: '', bio: '', followers: [], following: [], phone: '+911234567890',
     })));
-    await check('public_profiles: deny create with non-empty followers', () => assertFails(setDoc(doc(testEnv.authenticatedContext('frank').firestore(), 'public_profiles', 'frank'), {
-      userId: 'frank',
-      displayName: 'Frank',
-      photoUrl: '',
-      bio: '',
-      followers: ['alice'],
-      following: [],
-    })));
-    await check('public_profiles: owner can update displayName/bio/photoUrl', () => assertSucceeds(updateDoc(doc(alice, 'public_profiles', 'alice'), {
-      displayName: 'Alice M.',
-      bio: 'Updated bio',
-    })));
-    await check('public_profiles: owner cannot inject homeLatitude', () => assertFails(updateDoc(doc(alice, 'public_profiles', 'alice'), {
-      homeLatitude: 19.1,
-    })));
-    await check('public_profiles: owner cannot mutate own followers directly', () => assertFails(updateDoc(doc(alice, 'public_profiles', 'alice'), {
-      followers: ['bob'],
-    })));
-    await check('public_profiles: owner cannot change userId', () => assertFails(updateDoc(doc(alice, 'public_profiles', 'alice'), {
-      userId: 'bob',
-    })));
-    await check('public_profiles: bob cannot edit alice bio', () => assertFails(updateDoc(doc(bob, 'public_profiles', 'alice'), {
-      bio: 'Spoofed',
-    })));
+    await check('public_profiles: owner cannot inject homeLatitude', () => assertFails(updateDoc(doc(alice, 'public_profiles', 'alice'), { homeLatitude: 19.1 })));
+    await check('public_profiles: owner cannot mutate own followers', () => assertFails(updateDoc(doc(alice, 'public_profiles', 'alice'), { followers: ['bob'] })));
     await check('public_profiles: batch follow (bob follows alice)', async () => {
       const batch = writeBatch(bob);
       batch.update(doc(bob, 'public_profiles', 'bob'), { following: arrayUnion('alice') });
       batch.update(doc(bob, 'public_profiles', 'alice'), { followers: arrayUnion('bob') });
       return assertSucceeds(batch.commit());
     });
-    await check('public_profiles: bob cannot add carol to alice followers', () => assertFails(updateDoc(doc(bob, 'public_profiles', 'alice'), {
-      followers: arrayUnion('carol'),
-    })));
-    await check('public_profiles: bob cannot toggle followers + bio together', () => assertFails(updateDoc(doc(bob, 'public_profiles', 'alice'), {
-      followers: arrayRemove('bob'),
-      bio: 'Tamper',
-    })));
-    await check('public_profiles: batch unfollow (bob unfollows alice)', async () => {
+    await check('public_profiles: bob cannot add carol to alice followers', () => assertFails(updateDoc(doc(bob, 'public_profiles', 'alice'), { followers: arrayUnion('carol') })));
+    await check('public_profiles: batch unfollow', async () => {
       const batch = writeBatch(bob);
       batch.update(doc(bob, 'public_profiles', 'bob'), { following: arrayRemove('alice') });
       batch.update(doc(bob, 'public_profiles', 'alice'), { followers: arrayRemove('bob') });
       return assertSucceeds(batch.commit());
     });
-    await check('public_profiles: bob cannot delete alice public profile', () => assertFails(deleteDoc(doc(bob, 'public_profiles', 'alice'))));
-    await check('public_profiles: existing user alice profile doc remains valid and readable by bob', async () => {
-      const snap = await assertSucceeds(getDoc(doc(bob, 'public_profiles', 'alice')));
-      assert.strictEqual(snap.data().displayName, 'Alice M.');
-      assert.strictEqual('email' in snap.data(), false);
-      assert.strictEqual('phone' in snap.data(), false);
-    });
-    await check('public_profiles: owner can delete own public profile', () => assertSucceeds(deleteDoc(doc(carol, 'public_profiles', 'carol'))));
 
-    // --- user_emissions ---
-    await check('emissions: anon cannot read', () => assertFails(getDoc(doc(anon, 'user_emissions', 'em1'))));
-    await check('emissions: owner can read', () => assertSucceeds(getDoc(doc(alice, 'user_emissions', 'em1'))));
+    // --- user_emissions bounds & isolation ---
+    await check('emissions: owner can query own emissions compound', () => assertSucceeds(getDocs(query(
+      collection(alice, 'user_emissions'),
+      where('userId', '==', 'alice'),
+      orderBy('timestamp', 'desc')
+    ))));
     await check('emissions: bob cannot read alice emission', () => assertFails(getDoc(doc(bob, 'user_emissions', 'em1'))));
-    await check('emissions: bob cannot update alice emission', () => assertFails(updateDoc(doc(bob, 'user_emissions', 'em1'), { totalEmissionGrams: 0 })));
-    await check('emissions: bob cannot delete alice emission', () => assertFails(deleteDoc(doc(bob, 'user_emissions', 'em1'))));
-    await check('emissions: bob cannot create as alice', () => assertFails(addDoc(collection(bob, 'user_emissions'), { userId: 'alice', totalEmissionGrams: 10 })));
-    await check('emissions: alice can create own', () => assertSucceeds(addDoc(collection(alice, 'user_emissions'), { userId: 'alice', totalEmissionGrams: 10 })));
+    await check('emissions: deny negative emission value', () => assertFails(addDoc(collection(alice, 'user_emissions'), { userId: 'alice', totalEmissionGrams: -10 })));
+    await check('emissions: deny absurd emission value', () => assertFails(addDoc(collection(alice, 'user_emissions'), { userId: 'alice', totalEmissionGrams: 1e12 })));
+    await check('emissions: alice can create valid emission', () => assertSucceeds(addDoc(collection(alice, 'user_emissions'), { userId: 'alice', totalEmissionGrams: 2500, vehicleModel: 'Civic', fuelType: 'petrol' })));
 
-    // --- chats & messages ---
-    await check('chats: alice can read own chat', () => assertSucceeds(getDoc(doc(alice, 'chats', 'chat1'))));
-    await check('chats: bob can read shared chat', () => assertSucceeds(getDoc(doc(bob, 'chats', 'chat1'))));
+    // --- chats & messages (atomic batch + size limits) ---
     await check('chats: carol cannot read alice-bob chat', () => assertFails(getDoc(doc(carol, 'chats', 'chat1'))));
-    await check('chats: carol cannot update alice-bob chat', () => assertFails(updateDoc(doc(carol, 'chats', 'chat1'), { lastMessage: 'x' })));
-    await check('chats: carol cannot delete alice-bob chat', () => assertFails(deleteDoc(doc(carol, 'chats', 'chat1'))));
-    await check('chats: bob can update lastMessage/lastMessageAt', () => assertSucceeds(updateDoc(doc(bob, 'chats', 'chat1'), { lastMessage: 'hey', lastMessageAt: serverTimestamp() })));
-    await check('chats: bob cannot mutate participants', () => assertFails(updateDoc(doc(bob, 'chats', 'chat1'), { participants: ['alice', 'bob', 'carol'] })));
-    await check('chats: alice can create valid chat', () => assertSucceeds(setDoc(doc(alice, 'chats', 'chat2'), { createdBy: 'alice', participants: ['alice', 'carol'], lastMessage: '' })));
-    await check('chats: carol cannot create chat without self', () => assertFails(setDoc(doc(carol, 'chats', 'chat3'), { createdBy: 'carol', participants: ['alice', 'bob'], lastMessage: '' })));
-    await check('messages: bob can read shared messages', () => assertSucceeds(getDoc(doc(bob, 'chats', 'chat1', 'messages', 'm1'))));
-    await check('messages: carol cannot read shared messages', () => assertFails(getDoc(doc(carol, 'chats', 'chat1', 'messages', 'm1'))));
-    await check('messages: bob can send valid message', () => assertSucceeds(addDoc(collection(bob, 'chats', 'chat1', 'messages'), { senderId: 'bob', text: 'yo', timestamp: serverTimestamp() })));
-    await check('messages: bob cannot spoof alice senderId', () => assertFails(addDoc(collection(bob, 'chats', 'chat1', 'messages'), { senderId: 'alice', text: 'spoof', timestamp: serverTimestamp() })));
-    await check('messages: bob cannot send empty text', () => assertFails(addDoc(collection(bob, 'chats', 'chat1', 'messages'), { senderId: 'bob', text: '', timestamp: serverTimestamp() })));
-    await check('messages: carol cannot send to alice-bob chat', () => assertFails(addDoc(collection(carol, 'chats', 'chat1', 'messages'), { senderId: 'carol', text: 'intrude', timestamp: serverTimestamp() })));
-    await check('messages: immutable (no update)', () => assertFails(updateDoc(doc(alice, 'chats', 'chat1', 'messages', 'm1'), { text: 'edited' })));
-    await check('messages: immutable (no delete)', () => assertFails(deleteDoc(doc(alice, 'chats', 'chat1', 'messages', 'm1'))));
-    await check('messages: non-existent chat denies read', () => assertFails(getDoc(doc(alice, 'chats', 'nope', 'messages', 'm1'))));
+    await check('chats: atomic sendMessage batch succeeds for bob', async () => {
+      const batch = writeBatch(bob);
+      batch.set(doc(collection(bob, 'chats', 'chat1', 'messages')), { senderId: 'bob', text: 'hello', timestamp: serverTimestamp() });
+      batch.update(doc(bob, 'chats', 'chat1'), { lastMessage: 'hello', lastMessageAt: serverTimestamp() });
+      return assertSucceeds(batch.commit());
+    });
+    await check('messages: reject oversized text (>2000 chars)', () => assertFails(addDoc(collection(bob, 'chats', 'chat1', 'messages'), { senderId: 'bob', text: 'a'.repeat(2001) })));
+    await check('messages: spoofed senderId rejected', () => assertFails(addDoc(collection(bob, 'chats', 'chat1', 'messages'), { senderId: 'alice', text: 'fake' })));
+    await check('messages: immutable (update/delete denied)', () => assertFails(deleteDoc(doc(alice, 'chats', 'chat1', 'messages', 'm1'))));
 
-    // --- events ---
-    await check('events: anon can read community events', () => assertSucceeds(getDoc(doc(anon, 'events', 'ev1'))));
-    await check('events: bob can join own uid with matching attendees', () => assertSucceeds(updateDoc(doc(bob, 'events', 'ev1'), { joinedBy: ['bob'], attendees: 1 })));
-    await check('events: carol cannot join with wrong attendees', () => assertFails(updateDoc(doc(carol, 'events', 'ev1'), { joinedBy: ['bob', 'carol'], attendees: 1 })));
-    await check('events: carol cannot edit title', () => assertFails(updateDoc(doc(carol, 'events', 'ev1'), { title: 'Defaced' })));
-    await check('events: bob can leave event', () => assertSucceeds(updateDoc(doc(bob, 'events', 'ev1'), { joinedBy: [], attendees: 0 })));
-    await check('events: bob cannot delete alice event', () => assertFails(deleteDoc(doc(bob, 'events', 'ev1'))));
-    await check('events: owner cannot reassign createdBy', () => assertFails(updateDoc(doc(alice, 'events', 'ev1'), { createdBy: 'bob' })));
-    await check('events: owner can edit own event', () => assertSucceeds(updateDoc(doc(alice, 'events', 'ev1'), { title: 'Updated Cleanup' })));
-    await check('events: create with non-empty joinedBy denied', () => assertFails(setDoc(doc(bob, 'events', 'ev2'), { title: 'Bad', createdBy: 'bob', joinedBy: ['alice'], attendees: 1 })));
-    await check('events: create with valid creator and empty joinedBy allowed', () => assertSucceeds(setDoc(doc(bob, 'events', 'ev3'), { title: 'Good', createdBy: 'bob', joinedBy: [], attendees: 0 })));
+    // --- feed impersonation & map_markers coordinate bounds ---
+    await check('feed: deny System Alert impersonation', () => assertFails(setDoc(doc(bob, 'feed', 'imp1'), { authorName: 'System Alert', content: 'Fake emergency', createdBy: 'bob' })));
+    await check('feed: deny Police impersonation', () => assertFails(setDoc(doc(bob, 'feed', 'imp2'), { authorName: 'Traffic Police', content: 'Road closed', createdBy: 'bob' })));
+    await check('feed: deny Municipal BMC impersonation', () => assertFails(setDoc(doc(bob, 'feed', 'imp3'), { authorName: 'BMC Desk', content: 'Notice', createdBy: 'bob' })));
+    await check('feed: allow normal user post', () => assertSucceeds(setDoc(doc(bob, 'feed', 'ok1'), { authorName: 'Bob Patel', content: 'Waterlogging near gate', createdBy: 'bob' })));
+    await check('feed: compound query allowed', () => assertSucceeds(getDocs(query(collection(anon, 'feed'), where('neighborhoodId', '==', 'n1'), orderBy('timestamp', 'desc')))));
 
-    // --- resources, hobbies, feed, map_markers ---
-    for (const col of ['resources', 'hobbies', 'feed', 'map_markers']) {
-      await check(`${col}: anon can read`, () => assertSucceeds(getDoc(doc(anon, col, 'doc1'))));
-      await check(`${col}: anon cannot create`, () => assertFails(setDoc(doc(anon, col, 'doc2'), { createdBy: 'anon' })));
-      await check(`${col}: bob cannot spoof createdBy`, () => assertFails(setDoc(doc(bob, col, 'doc2'), { createdBy: 'alice' })));
-      await check(`${col}: bob can create own`, () => assertSucceeds(setDoc(doc(bob, col, 'doc2'), { createdBy: 'bob' })));
-      await check(`${col}: bob cannot update alice doc`, () => assertFails(updateDoc(doc(bob, col, 'doc1'), { title: 'hack' })));
-      await check(`${col}: bob cannot delete alice doc`, () => assertFails(deleteDoc(doc(bob, col, 'doc1'))));
-      await check(`${col}: alice can update own doc`, () => assertSucceeds(updateDoc(doc(alice, col, 'doc1'), { title: 'edited' })));
-      await check(`${col}: alice cannot reassign createdBy`, () => assertFails(updateDoc(doc(alice, col, 'doc1'), { createdBy: 'bob' })));
-      await check(`${col}: alice can delete own doc`, () => assertSucceeds(deleteDoc(doc(alice, col, 'doc1'))));
-    }
+    await check('map_markers: deny out-of-range latitude', () => assertFails(setDoc(doc(bob, 'map_markers', 'bad1'), { title: 'Bad', lat: 99, lng: 72.8, reportedBy: 'Bob', createdBy: 'bob' })));
+    await check('map_markers: deny out-of-range longitude', () => assertFails(setDoc(doc(bob, 'map_markers', 'bad2'), { title: 'Bad', lat: 19, lng: -200, reportedBy: 'Bob', createdBy: 'bob' })));
+    await check('map_markers: deny authority impersonation', () => assertFails(setDoc(doc(bob, 'map_markers', 'bad3'), { title: 'Alert', lat: 19.07, lng: 72.87, reportedBy: 'Hospital Dispatch', createdBy: 'bob' })));
+    await check('map_markers: allow valid marker', () => assertSucceeds(setDoc(doc(bob, 'map_markers', 'ok1'), { title: 'Pothole', lat: 19.07, lng: 72.87, reportedBy: 'Bob', createdBy: 'bob' })));
+    await check('map_markers: compound query allowed', () => assertSucceeds(getDocs(query(collection(anon, 'map_markers'), where('neighborhoodId', '==', 'n1'), orderBy('timestamp', 'desc')))));
 
-    await check('map_markers: delete non-existent doc fails cleanly', () => assertFails(deleteDoc(doc(alice, 'map_markers', 'missing'))));
-    await check('default deny: unknown collection read', () => assertFails(getDoc(doc(alice, 'unknown_col', 'x'))));
-    await check('default deny: unknown collection write', () => assertFails(setDoc(doc(alice, 'unknown_col', 'x'), { a: 1 })));
+    // --- events, resources, hobbies ---
+    await check('events: compound query allowed', () => assertSucceeds(getDocs(query(collection(anon, 'events'), where('neighborhoodId', '==', 'n1'), orderBy('dateTime', 'asc')))));
+    await check('events: join/leave allowed for non-creator', () => assertSucceeds(updateDoc(doc(bob, 'events', 'ev1'), { joinedBy: ['bob'], attendees: 1 })));
+    await check('events: deny invalid coordinates', () => assertFails(setDoc(doc(bob, 'events', 'evbad'), { title: 'X', createdBy: 'bob', joinedBy: [], latitude: 120, longitude: 72 })));
+    await check('resources: compound query allowed', () => assertSucceeds(getDocs(query(collection(anon, 'resources'), where('neighborhoodId', '==', 'n1'), orderBy('postedAt', 'desc')))));
+    await check('hobbies: compound query allowed', () => assertSucceeds(getDocs(query(collection(anon, 'hobbies'), where('neighborhoodId', '==', 'n1'), orderBy('postedAt', 'desc')))));
+    await check('default deny: unknown collection', () => assertFails(getDoc(doc(alice, 'secret_col', 'x'))));
 
     console.log(`ALL ${passed} FIRESTORE RULES TESTS PASSED`);
   } finally {

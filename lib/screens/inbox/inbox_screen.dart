@@ -2,6 +2,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import '../../data/demo_data.dart';
+import '../../providers/demo_mode_provider.dart';
 import '../../services/firestore_service.dart';
 import '../../theme/app_theme.dart';
 import '../community/chat_screen.dart';
@@ -20,6 +22,12 @@ class _InboxScreenState extends State<InboxScreen> {
   List<String> _customOrder = [];
 
   void _showNewMessageSheet() {
+    if (DemoModeProvider.instance.isDemoMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('DEMO MODE: Starting real chats is disabled.')),
+      );
+      return;
+    }
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -154,7 +162,110 @@ class _InboxScreenState extends State<InboxScreen> {
               ],
             ),
             Expanded(
-              child: StreamBuilder<User?>(
+              child: DemoModeProvider.instance.isDemoMode
+                  ? Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 880),
+                        child: ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 100),
+                          itemCount: DemoData.chats.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 12),
+                          itemBuilder: (context, idx) {
+                            final c = DemoData.chats[idx];
+                            final id = c['id'] as String;
+                            final name = c['otherName'] as String;
+                            final last = c['lastMessage'] as String;
+                            return GestureDetector(
+                              onTap: () {
+                                final msgs = DemoData.chatMessages[id] ?? const [];
+                                showDialog<void>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: Text('$name (Simulated)'),
+                                    content: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: msgs
+                                          .map(
+                                            (m) => Padding(
+                                              padding: const EdgeInsets.only(bottom: 8),
+                                              child: Text('${m['sender']}: ${m['text']}'),
+                                            ),
+                                          )
+                                          .toList(),
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(ctx),
+                                        child: const Text('Close'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  color: context.h.card,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(color: AppColors.black, width: 2),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: AppColors.black,
+                                      blurRadius: 0,
+                                      offset: Offset(4, 4),
+                                    ),
+                                  ],
+                                ),
+                                child: Row(
+                                  children: [
+                                    CircleAvatar(
+                                      backgroundColor: AppColors.yellow,
+                                      child: Text(
+                                        name[0].toUpperCase(),
+                                        style: const TextStyle(
+                                          color: AppColors.black,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 14),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            name,
+                                            style: AppTextStyles.labelLarge
+                                                .copyWith(color: context.h.textPrimary),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            last,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppTextStyles.bodySmall
+                                                .copyWith(color: context.h.textSecondary),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Text(
+                                      'DEMO',
+                                      style: AppTextStyles.caption.copyWith(
+                                        color: context.h.textCaption,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    )
+                  : StreamBuilder<User?>(
                 stream: FirebaseAuth.instance.authStateChanges(),
                 builder: (context, authSnap) {
                   if (authSnap.connectionState == ConnectionState.waiting) {

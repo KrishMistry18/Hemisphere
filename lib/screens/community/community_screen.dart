@@ -2,8 +2,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../../data/demo_data.dart';
 import '../../models/community_event.dart';
 import '../../models/resource_listing.dart';
+import '../../providers/demo_mode_provider.dart';
 import '../../providers/map_provider.dart';
 import '../../services/firestore_service.dart';
 import '../../theme/app_theme.dart';
@@ -39,7 +41,13 @@ class _CommunityScreenState extends State<CommunityScreen>
 
 
 
-  void _openChatWith(String userId, String personName, {String? relatedListingId}) async {     
+  void _openChatWith(String userId, String personName, {String? relatedListingId}) async {
+    if (DemoModeProvider.instance.isDemoMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('DEMO MODE: Live messaging is disabled. Open Inbox to preview sample chats.')),
+      );
+      return;
+    }
     if (userId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cannot message this user.')));
       return;
@@ -109,6 +117,12 @@ class _CommunityScreenState extends State<CommunityScreen>
                     ),
                     GestureDetector(
                       onTap: () {
+                        if (DemoModeProvider.instance.isDemoMode) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('DEMO MODE: Creating production posts is disabled.')),
+                          );
+                          return;
+                        }
                         Navigator.of(context).push(MaterialPageRoute(
                           builder: (_) => const CreatePostScreen(),
                         ));
@@ -217,11 +231,15 @@ class _EventsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDemo = DemoModeProvider.instance.isDemoMode;
     return StreamBuilder<List<CommunityEvent>>(
-      stream: FirestoreService.instance.eventsStream(
-          neighborhoodId: MapProvider.instance.currentNeighborhoodId),
+      stream: isDemo
+          ? Stream.value(DemoData.events)
+          : FirestoreService.instance.eventsStream(
+              neighborhoodId: MapProvider.instance.currentNeighborhoodId,
+            ),
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (!isDemo && snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator(color: AppColors.yellow));
         }
         final events = snapshot.data ?? [];
@@ -231,35 +249,50 @@ class _EventsTab extends StatelessWidget {
                 style: AppTextStyles.bodyMedium.copyWith(color: context.h.textSecondary)),
           );
         }
-        return ListView.builder(
-          padding: EdgeInsets.fromLTRB(20, extraTopPadding, 20, 18),
-          itemCount: events.length,
-          itemBuilder: (context, index) {
-            final event = events[index];
-            final currentUid = FirebaseAuth.instance.currentUser?.uid;
-            final isCreator = event.createdBy == currentUid;
-            final isJoined = event.joinedBy?.contains(currentUid) ?? false;
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 880),
+            child: ListView.builder(
+              padding: EdgeInsets.fromLTRB(20, extraTopPadding, 20, 100),
+              itemCount: events.length,
+              itemBuilder: (context, index) {
+                final event = events[index];
+                final currentUid = isDemo
+                    ? 'demo-user'
+                    : FirebaseAuth.instance.currentUser?.uid;
+                final isCreator = event.createdBy == currentUid;
+                final isJoined = event.joinedBy?.contains(currentUid) ?? false;
 
-            return Column(
-              children: [
-                EventCard(
-                  event: event,
-                  isJoined: isJoined,
-                  messageText: 'Message ${event.organizer}',
-                  onMessageTap: () => onMessageTap(event.createdBy ?? '', event.organizer, event.id),
-                  onJoin: isCreator ? null : () async {
-                    await FirestoreService.instance.toggleEventJoin(event.id);
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(isJoined ? 'Left ${event.title}' : 'Joined ${event.title}')),
-                      );
-                    }
-                  },
-                ),
-                const SizedBox(height: 12),
-              ],
-            );
-          },
+                return Column(
+                  children: [
+                    EventCard(
+                      event: event,
+                      isJoined: isJoined,
+                      messageText: 'Message ${event.organizer}',
+                      onMessageTap: () => onMessageTap(event.createdBy ?? '', event.organizer, event.id),
+                      onJoin: isCreator ? null : () async {
+                        if (isDemo) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('DEMO MODE: Event RSVP is simulated only.')),
+                            );
+                          }
+                          return;
+                        }
+                        await FirestoreService.instance.toggleEventJoin(event.id);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(isJoined ? 'Left ${event.title}' : 'Joined ${event.title}')),
+                          );
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                );
+              },
+            ),
+          ),
         );
       },
     );
@@ -274,12 +307,16 @@ class _ResourcesTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDemo = DemoModeProvider.instance.isDemoMode;
     return StreamBuilder<List<ResourceListing>>(
-      stream: FirestoreService.instance.resourcesStream(
-          hobbiesOnly: false,
-          neighborhoodId: MapProvider.instance.currentNeighborhoodId),
+      stream: isDemo
+          ? Stream.value(DemoData.resources)
+          : FirestoreService.instance.resourcesStream(
+              hobbiesOnly: false,
+              neighborhoodId: MapProvider.instance.currentNeighborhoodId,
+            ),
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (!isDemo && snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator(color: AppColors.yellow));
         }
         final resources = snapshot.data ?? [];
@@ -289,17 +326,22 @@ class _ResourcesTab extends StatelessWidget {
                 style: AppTextStyles.bodyMedium.copyWith(color: context.h.textSecondary)),
           );
         }
-        return ListView.builder(
-          padding: EdgeInsets.fromLTRB(20, extraTopPadding, 20, 18),
-          itemCount: resources.length,
-          itemBuilder: (context, index) {
-            final resource = resources[index];
-            return ResourceCard(
-              resource: resource,
-              messageText: 'Message ${resource.ownerName}',
-              onMessageTap: () => onMessageTap(resource.createdBy ?? '', resource.ownerName, resource.id),
-            );
-          },
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 880),
+            child: ListView.builder(
+              padding: EdgeInsets.fromLTRB(20, extraTopPadding, 20, 100),
+              itemCount: resources.length,
+              itemBuilder: (context, index) {
+                final resource = resources[index];
+                return ResourceCard(
+                  resource: resource,
+                  messageText: 'Message ${resource.ownerName}',
+                  onMessageTap: () => onMessageTap(resource.createdBy ?? '', resource.ownerName, resource.id),
+                );
+              },
+            ),
+          ),
         );
       },
     );
@@ -314,12 +356,16 @@ class _HobbiesTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDemo = DemoModeProvider.instance.isDemoMode;
     return StreamBuilder<List<ResourceListing>>(
-      stream: FirestoreService.instance.resourcesStream(
-          hobbiesOnly: true,
-          neighborhoodId: MapProvider.instance.currentNeighborhoodId),
+      stream: isDemo
+          ? Stream.value(DemoData.hobbies)
+          : FirestoreService.instance.resourcesStream(
+              hobbiesOnly: true,
+              neighborhoodId: MapProvider.instance.currentNeighborhoodId,
+            ),
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (!isDemo && snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator(color: AppColors.yellow));
         }
         final hobbies = snapshot.data ?? [];
@@ -329,17 +375,22 @@ class _HobbiesTab extends StatelessWidget {
                 style: AppTextStyles.bodyMedium.copyWith(color: context.h.textSecondary)),
           );
         }
-        return ListView.builder(
-          padding: EdgeInsets.fromLTRB(20, extraTopPadding, 20, 18),
-          itemCount: hobbies.length,
-          itemBuilder: (context, index) {
-            final hobby = hobbies[index];
-            return ResourceCard(
-              resource: hobby,
-              messageText: 'Message ${hobby.ownerName}',
-              onMessageTap: () => onMessageTap(hobby.createdBy ?? '', hobby.ownerName, hobby.id),      
-            );
-          },
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 880),
+            child: ListView.builder(
+              padding: EdgeInsets.fromLTRB(20, extraTopPadding, 20, 100),
+              itemCount: hobbies.length,
+              itemBuilder: (context, index) {
+                final hobby = hobbies[index];
+                return ResourceCard(
+                  resource: hobby,
+                  messageText: 'Message ${hobby.ownerName}',
+                  onMessageTap: () => onMessageTap(hobby.createdBy ?? '', hobby.ownerName, hobby.id),
+                );
+              },
+            ),
+          ),
         );
       },
     );

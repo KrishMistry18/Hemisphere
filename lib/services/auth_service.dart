@@ -1,7 +1,7 @@
-import 'dart:io' show Platform;
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 
 /// Singleton service wrapping Firebase Authentication.
 ///
@@ -11,7 +11,11 @@ class AuthService {
   static final AuthService instance = AuthService._();
 
   final FirebaseAuth _auth = FirebaseAuth.instance;
-  final GoogleSignIn _googleSignIn = GoogleSignIn();
+  GoogleSignIn? _googleSignInInstance;
+
+  /// Lazily instantiate [GoogleSignIn] only on platforms where it is used
+  /// (Android/iOS) so `google_sign_in_web` does not initialize GSI on web.
+  GoogleSignIn get _googleSignIn => _googleSignInInstance ??= GoogleSignIn();
 
   // ---------------------------------------------------------------------------
   // State
@@ -61,7 +65,10 @@ class AuthService {
   /// Throws [UnsupportedError] on Windows/Linux/macOS.
   Future<UserCredential?> signInWithGoogle() async {
     // Google Sign-In is not supported on desktop or web platforms
-    if (kIsWeb || Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    if (kIsWeb ||
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
+        defaultTargetPlatform == TargetPlatform.macOS) {
       throw UnsupportedError(
         'Google Sign-In is not supported on this platform. Please use email/password authentication.',
       );
@@ -137,7 +144,9 @@ class AuthService {
 
   /// Sign out of all providers.
   Future<void> signOut() async {
-    await _googleSignIn.signOut();
+    if (_googleSignInInstance != null) {
+      await _googleSignInInstance!.signOut();
+    }
     await _auth.signOut();
   }
 

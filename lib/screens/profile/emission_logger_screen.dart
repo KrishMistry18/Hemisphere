@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../services/emissions_api_service.dart';
-import '../../services/ml_service_io.dart';
+import '../../providers/demo_mode_provider.dart';
+import '../../services/emissions_calculator.dart';
 import '../../services/firestore_service.dart';
+import '../../services/ml_service.dart';
 import '../../theme/app_theme.dart';
 import 'emission_result_screen.dart';
 
@@ -15,188 +16,208 @@ class EmissionLoggerScreen extends StatefulWidget {
 }
 
 class _EmissionLoggerScreenState extends State<EmissionLoggerScreen> {
-  final _apiService = EmissionsApiService();
   final _mlService = MLService();
 
   final _modelCtrl = TextEditingController();
-  final _yearCtrl = TextEditingController();
-  final _modelFocus = FocusNode();
-  final _yearFocus = FocusNode();
-  String _lastModelQuery = '';
-  final _daysUsedCtrl = TextEditingController();
-  int? _selectedHours;
-  int? _selectedMinutes;
+  final _yearCtrl = TextEditingController(text: '2020');
+  final _engineCtrl = TextEditingController(text: '1.5');
+  final _cylindersCtrl = TextEditingController(text: '4');
+  final _distanceCtrl = TextEditingController(text: '15');
+  final _daysUsedCtrl = TextEditingController(text: '5');
+  final _hoursPerDayCtrl = TextEditingController(text: '1');
+  final _avgSpeedCtrl = TextEditingController(
+    text: EmissionsCalculator.defaultAvgSpeedKmh.toStringAsFixed(0),
+  );
 
-  List<Map<String, dynamic>> _cachedModels = [];
-  List<String> _availableYears = [];
-
+  VehicleFuelType _fuelType = VehicleFuelType.petrol;
+  bool _useDirectDistance = true;
   bool _isLoading = false;
-  String _statusMessage = '';
+  String? _validationError;
 
-  String _capitalizeWords(String input) {
-    if (input.isEmpty) return input;
-    return input
-        .split(' ')
-        .map((word) {
-          if (word.isEmpty) return word;
-          return word[0].toUpperCase() + word.substring(1).toLowerCase();
-        })
-        .join(' ');
-  }
+  bool get _isDemo => DemoModeProvider.instance.isDemoMode;
 
   @override
   void initState() {
     super.initState();
-    _initMlService();
-  }
-
-  Future<void> _initMlService() async {
-    await _mlService.init();
+    _mlService.init();
   }
 
   @override
   void dispose() {
     _modelCtrl.dispose();
     _yearCtrl.dispose();
-    _modelFocus.dispose();
-    _yearFocus.dispose();
+    _engineCtrl.dispose();
+    _cylindersCtrl.dispose();
+    _distanceCtrl.dispose();
     _daysUsedCtrl.dispose();
+    _hoursPerDayCtrl.dispose();
+    _avgSpeedCtrl.dispose();
     _mlService.dispose();
     super.dispose();
   }
 
-  Future<void> _calculateAndLogEmissions() async {
-    final modelInput = _modelCtrl.text.trim();
-    final yearInput = _yearCtrl.text.trim();
-    final daysInput = double.tryParse(_daysUsedCtrl.text.trim());
-    final hoursInput = (_selectedHours ?? 0) + ((_selectedMinutes ?? 0) / 60.0);
+  void _onFuelChanged(VehicleFuelType? next) {
+    if (next == null) return;
+    setState(() {
+      _fuelType = next;
+      if (next == VehicleFuelType.electric) {
+        _engineCtrl.text = '0.0';
+        _cylindersCtrl.text = '0';
+      } else {
+        if (double.tryParse(_engineCtrl.text.trim()) == 0.0) {
+          _engineCtrl.text = '1.5';
+        }
+        if (int.tryParse(_cylindersCtrl.text.trim()) == 0) {
+          _cylindersCtrl.text = '4';
+        }
+      }
+      _validationError = null;
+    });
+  }
 
-    if (modelInput.isEmpty ||
-        yearInput.isEmpty ||
-        daysInput == null ||
-        hoursInput <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please fill all fields correctly')),
-      );
+  Future<void> _calculateAndLog() async {
+    if (_isLoading) return;
+
+    final engineSize = double.tryParse(_engineCtrl.text.trim());
+    final cylinders = int.tryParse(_cylindersCtrl.text.trim());
+    final year = int.tryParse(_yearCtrl.text.trim());
+    final directDist = double.tryParse(_distanceCtrl.text.trim());
+    final days = double.tryParse(_daysUsedCtrl.text.trim());
+    final hours = double.tryParse(_hoursPerDayCtrl.text.trim());
+    final avgSpeed = double.tryParse(_avgSpeedCtrl.text.trim());
+
+    final error = EmissionsCalculator.validate(
+      fuelType: _fuelType,
+      engineSizeL: engineSize,
+      cylinders: cylinders,
+      vehicleYear: year,
+      useDirectDistance: _useDirectDistance,
+      directDistanceKm: directDist,
+      daysUsed: days,
+      hoursPerDay: hours,
+      avgSpeedKmh: avgSpeed,
+    );
+
+    if (error != null) {
+      setState(() => _validationError = error);
       return;
     }
 
     setState(() {
       _isLoading = true;
-      _statusMessage = 'Fetching vehicle specifications...';
+      _validationError = null;
     });
 
-    // 1. Fetch parameters from API
-    final specs = await _apiService.getVehicleSpecs(modelInput, yearInput);
-    if (specs == null) {
-      setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'AI vehicle lookup is temporarily unavailable while the backend service is being configured.',
-          ),
-        ),
-      );
-      return;
-    }
+    final nowYear = DateTime.now().year;
+    final distanceKm =
+        _useDirectDistance ? directDist! : (days! * hours! * avgSpeed!);
+    final label = _modelCtrl.text.trim().isNotEmpty
+        ? _modelCtrl.text.trim()
+        : '${_fuelType.displayName} (${engineSize!.toStringAsFixed(1)}L)';
 
-    setState(() {
-      _statusMessage = 'Calculating Emissions via ML Model...';
-    });
-
-    // 2. TFLite Prediction (All 3 Models)
-    int yInt = int.tryParse(yearInput) ?? 2010;
-    int calculatedAge = DateTime.now().year - yInt;
-    if (calculatedAge < 0) calculatedAge = 0;
-
-    int getFuelTypeNew(int originalFuelType) {
-      if (originalFuelType == 4) return 0; // Electric
-      if (originalFuelType == 2) return 3; // Diesel
-      // Treat everything else as Petrol/Hybrid. For fallback:
-      return 2; // Petrol
-    }
-
-    final double? totalEmissionsOriginal = await _mlService
-        .predictEmissionsOriginal(
-          specs['engine_size'],
-          specs['cylinders'],
-          specs['fuel_type'],
-          daysInput,
-          hoursInput,
-        );
-
-    final double? totalEmissionsHeuristic = await _mlService
-        .predictEmissionsHeuristic(
-          specs['engine_size'],
-          specs['cylinders'],
-          specs['fuel_type'],
-          yInt,
-          daysInput,
-          hoursInput,
-        );
-
-    final double? totalEmissionsNew = await _mlService.predictEmissionsNew(
-      specs['engine_size'],
-      calculatedAge,
-      getFuelTypeNew(specs['fuel_type']),
-      daysInput,
-      hoursInput,
+    final input = EmissionInput(
+      vehicleLabel: label,
+      fuelType: _fuelType,
+      engineSizeL: engineSize!,
+      cylinders: cylinders!,
+      vehicleYear: year!,
+      distanceKm: distanceKm,
+      distanceEstimatedFromTime: !_useDirectDistance,
+      avgSpeedKmh: _useDirectDistance ? null : avgSpeed,
+      daysUsed: _useDirectDistance ? null : days,
+      hoursPerDay: _useDirectDistance ? null : hours,
     );
 
-    if (totalEmissionsOriginal == null ||
-        totalEmissionsHeuristic == null ||
-        totalEmissionsNew == null) {
-      setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Error predicting emissions locally')),
+    // Start from transparent deterministic emission-factor calculation (works on Web + Native).
+    EmissionEstimateSummary summary = EmissionsCalculator.estimateDeterministic(
+      input,
+      referenceYear: nowYear,
+    );
+
+    // On native builds with loaded TFLite artifacts, run the genuine primary MLP model.
+    if (_mlService.isSupportedPlatform && _mlService.hasPrimaryEmissionsModel) {
+      final primaryMl = await _mlService.predictEmissionsOriginal(
+        engineSizeL: input.engineSizeL,
+        cylinders: input.cylinders,
+        fuelTypeCode: input.fuelType.originalModelCode,
       );
-      return;
+
+      final secondaryMl = await _mlService.predictEmissionsSecondary(
+        engineSizeL: input.engineSizeL,
+        vehicleAge: input.ageAtYear(nowYear),
+        fuelTypeNewVersion: input.fuelType.secondaryModelCode,
+      );
+
+      if (primaryMl.isUsable) {
+        final baseKg = (primaryMl.co2GramsPerKm! * distanceKm) / 1000.0;
+        final ageMult = input.fuelType == VehicleFuelType.electric
+            ? 1.0
+            : EmissionsCalculator.ageAdjustmentMultiplier(year, nowYear);
+        final secondaryKg = secondaryMl.isUsable
+            ? (secondaryMl.co2GramsPerKm! * distanceKm) / 1000.0
+            : null;
+        final distNote = _useDirectDistance
+            ? 'Direct distance entered: ${distanceKm.toStringAsFixed(1)} km.'
+            : 'Distance estimated as ${distanceKm.toStringAsFixed(1)} km ($days days × $hours hrs/day × ${avgSpeed!.toStringAsFixed(0)} km/h).';
+
+        summary = EmissionEstimateSummary(
+          primaryKg: baseKg,
+          ageAdjustedKg: baseKg * ageMult,
+          distanceKm: distanceKm,
+          referenceYear: nowYear,
+          ageFactor: ageMult,
+          co2GramsPerKm: primaryMl.co2GramsPerKm!,
+          methodLabel: 'On-Device TFLite MLP (emissions_model.tflite)',
+          assumptionNote:
+              '$distNote Heuristic age adjustment applies +1%/year before $nowYear (capped at +40%) and is NOT an independently trained model. Original training dataset/evaluation metrics are not committed in this repository.',
+          secondaryModelKg: secondaryKg,
+          secondaryModelWarning: secondaryMl.calibrationWarning
+              ? secondaryMl.message
+              : (secondaryMl.isUsable
+                  ? 'Comparison output from emissions_model_2.tflite (training calibration unverified; excluded from primary total).'
+                  : null),
+        );
+      }
     }
 
-    setState(() {
-      _statusMessage = 'Logging to Firebase...';
-    });
+    if (!_isDemo) {
+      try {
+        await FirestoreService.instance.logVehicleEmission(
+          totalEmissionGrams: summary.ageAdjustedKg * 1000.0,
+          model: label,
+          year: year.toString(),
+          daysUsed: _useDirectDistance ? 1.0 : days!,
+          hoursPerDay: _useDirectDistance
+              ? (distanceKm / EmissionsCalculator.defaultAvgSpeedKmh)
+              : hours!,
+          distanceKm: distanceKm,
+          fuelType: _fuelType.name,
+          method: summary.methodLabel,
+        );
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _isLoading = false;
+          _validationError =
+              'Calculated successfully, but failed to save to Firestore. Please retry. ($e)';
+        });
+        return;
+      }
+    }
 
-    final double totalEmissionsAvg =
-        (totalEmissionsOriginal + totalEmissionsHeuristic + totalEmissionsNew) /
-        3;
+    if (!mounted) return;
+    setState(() => _isLoading = false);
 
-    // 3. Save to Firebase
-    try {
-      await FirestoreService.instance.logVehicleEmission(
-        totalEmissionGrams: totalEmissionsAvg,
-        model: modelInput,
-        year: yearInput,
-        daysUsed: daysInput,
-        hoursPerDay: hoursInput,
-      );
-
-      setState(() => _isLoading = false);
-
-      final double kgOriginal = totalEmissionsOriginal / 1000;
-      final double kgHeuristic = totalEmissionsHeuristic / 1000;
-      final double kgNew = totalEmissionsNew / 1000;
-      final double kgAvg = totalEmissionsAvg / 1000;
-
-      if (!mounted) return;
-
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (context) => EmissionResultScreen(
-            emissionKg: kgAvg,
-            emissionKgOriginal: kgOriginal,
-            emissionKgHeuristic: kgHeuristic,
-            emissionKgNew: kgNew,
-          ),
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EmissionResultScreen(
+          summary: summary,
+          vehicleLabel: label,
+          isDemoSimulation: _isDemo,
         ),
-      );
-    } catch (e) {
-      setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Failed to log to Firebase')),
-      );
-    }
+      ),
+    );
   }
 
   @override
@@ -208,405 +229,332 @@ class _EmissionLoggerScreenState extends State<EmissionLoggerScreen> {
         elevation: 0,
         title: Text(
           'Log Emissions',
-          style: AppTextStyles.headlineMedium.copyWith(
-            color: context.h.textPrimary,
-          ),
+          style: AppTextStyles.headlineMedium
+              .copyWith(color: context.h.textPrimary),
         ),
         iconTheme: IconThemeData(color: context.h.textPrimary),
       ),
-      body: _isLoading
-          ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const CircularProgressIndicator(color: AppColors.green),
-                  const SizedBox(height: 16),
-                  Text(
-                    _statusMessage,
-                    style: AppTextStyles.bodyMedium.copyWith(
-                      color: context.h.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            )
-          : SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_isDemo)
                   Container(
-                    padding: const EdgeInsets.all(16),
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: AppColors.green.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: AppColors.green.withValues(alpha: 0.3),
-                      ),
+                      color: AppColors.yellow,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.black, width: 2),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.directions_car_rounded,
-                          color: AppColors.green,
-                          size: 32,
-                        ),
-                        const SizedBox(width: 16),
-                        Expanded(
-                          child: Text(
-                            'AI vehicle lookup is temporarily unavailable while the backend service is being configured. Existing emission logs remain safe.',
-                            style: AppTextStyles.bodySmall.copyWith(
-                              color: context.h.textPrimary,
-                              height: 1.4,
-                            ),
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      'DEMO MODE: Calculations run locally and are NOT saved to Firestore.',
+                      style: AppTextStyles.labelLarge
+                          .copyWith(color: AppColors.black, fontSize: 12),
                     ),
                   ),
-                  const SizedBox(height: 32),
-
-                  _buildInputLabel('Vehicle Model'),
-                  RawAutocomplete<String>(
-                    textEditingController: _modelCtrl,
-                    focusNode: _modelFocus,
-                    optionsBuilder: (TextEditingValue textEditingValue) async {
-                      String query = textEditingValue.text;
-                      if (query.length < 3)
-                        return const Iterable<String>.empty();
-
-                      _lastModelQuery = query;
-                      await Future.delayed(const Duration(milliseconds: 250));
-                      if (_lastModelQuery != query)
-                        return const Iterable<String>.empty();
-
-                      final results = await _apiService.searchVehicles(query);
-                      _cachedModels = results;
-                      final uniqueNames = results
-                          .map((e) => _capitalizeWords(e['name'].toString()))
-                          .toSet()
-                          .toList();
-                      return uniqueNames;
-                    },
-                    onSelected: (String selection) {
-                      _modelCtrl.text = selection;
-                      final matched = _cachedModels
-                          .where(
-                            (e) =>
-                                _capitalizeWords(e['name'].toString()) ==
-                                selection,
-                          )
-                          .toList();
-                      _availableYears = matched
-                          .map((e) => e['year'].toString())
-                          .toSet()
-                          .toList();
-                      _availableYears.sort(
-                        (a, b) => b.compareTo(a),
-                      ); // Descending
-                      setState(() {});
-                    },
-                    fieldViewBuilder:
-                        (
-                          context,
-                          textEditingController,
-                          focusNode,
-                          onFieldSubmitted,
-                        ) {
-                          return _buildTextField(
-                            textEditingController,
-                            'Search e.g. Honda Civic',
-                            focusNode: focusNode,
-                          );
-                        },
-                    optionsViewBuilder: (context, onSelected, options) {
-                      return Align(
-                        alignment: Alignment.topLeft,
-                        child: Material(
-                          elevation: 4.0,
-                          borderRadius: BorderRadius.circular(14),
-                          color: context.h.card,
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight: 250,
-                              maxWidth: MediaQuery.of(context).size.width - 40,
-                            ),
-                            child: ListView.separated(
-                              padding: EdgeInsets.zero,
-                              shrinkWrap: true,
-                              itemCount: options.length,
-                              separatorBuilder: (_, __) =>
-                                  Divider(color: context.h.divider, height: 1),
-                              itemBuilder: (BuildContext context, int index) {
-                                final option = options.elementAt(index);
-                                return InkWell(
-                                  borderRadius: BorderRadius.circular(14),
-                                  onTap: () => onSelected(option),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16.0),
-                                    child: Text(
-                                      option,
-                                      style: AppTextStyles.bodyLarge.copyWith(
-                                        color: context.h.textPrimary,
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-                      );
-                    },
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.green.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: AppColors.green.withValues(alpha: 0.45),
+                    ),
                   ),
-                  const SizedBox(height: 20),
-
-                  _buildInputLabel('Make Year'),
-                  RawAutocomplete<String>(
-                    textEditingController: _yearCtrl,
-                    focusNode: _yearFocus,
-                    optionsBuilder: (TextEditingValue textEditingValue) {
-                      if (_availableYears.isEmpty)
-                        return const Iterable<String>.empty();
-                      return _availableYears.where(
-                        (y) => y.contains(textEditingValue.text),
-                      );
-                    },
-                    onSelected: (String selection) {
-                      _yearCtrl.text = selection;
-                    },
-                    fieldViewBuilder:
-                        (
-                          context,
-                          textEditingController,
-                          focusNode,
-                          onFieldSubmitted,
-                        ) {
-                          return _buildTextField(
-                            textEditingController,
-                            'Type or select a year',
-                            isNumber: true,
-                            focusNode: focusNode,
-                          );
-                        },
-                    optionsViewBuilder: (context, onSelected, options) {
-                      return Align(
-                        alignment: Alignment.topLeft,
-                        child: Material(
-                          elevation: 4.0,
-                          borderRadius: BorderRadius.circular(14),
-                          color: context.h.card,
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight: 200,
-                              maxWidth: MediaQuery.of(context).size.width - 40,
-                            ),
-                            child: ListView.separated(
-                              padding: EdgeInsets.zero,
-                              shrinkWrap: true,
-                              itemCount: options.length,
-                              separatorBuilder: (_, __) =>
-                                  Divider(color: context.h.divider, height: 1),
-                              itemBuilder: (BuildContext context, int index) {
-                                final option = options.elementAt(index);
-                                return InkWell(
-                                  borderRadius: BorderRadius.circular(14),
-                                  onTap: () => onSelected(option),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16.0),
-                                    child: Text(
-                                      option,
-                                      style: AppTextStyles.bodyLarge.copyWith(
-                                        color: context.h.textPrimary,
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 20),
-
-                  _buildInputLabel('Days Used'),
-                  _buildTextField(
-                    _daysUsedCtrl,
-                    'e.g. 30',
-                    isNumber: true,
-                    allowDecimal: true,
-                  ),
-                  const SizedBox(height: 20),
-
-                  _buildInputLabel('Avg Time Used / Day'),
-                  Row(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: _buildTimeDropdown(
-                          value: _selectedHours,
-                          hint: 'Hrs',
-                          items: List.generate(25, (i) => i),
-                          onChanged: (val) =>
-                              setState(() => _selectedHours = val),
-                        ),
+                      const Icon(
+                        Icons.directions_car_rounded,
+                        color: AppColors.green,
+                        size: 28,
                       ),
-                      const SizedBox(width: 16),
+                      const SizedBox(width: 12),
                       Expanded(
-                        child: _buildTimeDropdown(
-                          value: _selectedMinutes,
-                          hint: 'Mins',
-                          items: List.generate(60, (i) => i),
-                          onChanged: (val) =>
-                              setState(() => _selectedMinutes = val),
+                        child: Text(
+                          _mlService.isSupportedPlatform
+                              ? 'Enter vehicle specs manually (optional Groq AI lookup is disabled to keep private API keys out of client builds). Native Android uses on-device TFLite MLP when available with transparent factor fallback.'
+                              : 'Enter vehicle specs manually. On web, Hemisphere uses a transparent deterministic tailpipe emission-factor formula (native TFLite and optional Groq lookup are disabled on web).',
+                          style: AppTextStyles.bodySmall.copyWith(
+                            color: context.h.textPrimary,
+                            height: 1.4,
+                          ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 40),
+                ),
+                const SizedBox(height: 22),
 
-                  ElevatedButton(
-                    onPressed: _calculateAndLogEmissions,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.green,
-                      foregroundColor: AppColors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        side: const BorderSide(
-                          color: AppColors.black,
-                          width: 2,
+                _buildLabel('Vehicle Name / Model (Optional)'),
+                _buildField(_modelCtrl, 'e.g. Honda Civic 2020'),
+                const SizedBox(height: 16),
+
+                _buildLabel('Fuel Type'),
+                _buildDropdown<VehicleFuelType>(
+                  value: _fuelType,
+                  items: VehicleFuelType.values
+                      .map(
+                        (f) => DropdownMenuItem(
+                          value: f,
+                          child: Text(
+                            f.displayName,
+                            style: TextStyle(color: context.h.textPrimary),
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: _onFuelChanged,
+                ),
+                const SizedBox(height: 16),
+
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildLabel('Engine Size (L)'),
+                          _buildField(
+                            _engineCtrl,
+                            _fuelType == VehicleFuelType.electric ? '0.0' : '1.5',
+                            decimal: true,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildLabel('Cylinders'),
+                          _buildField(
+                            _cylindersCtrl,
+                            _fuelType == VehicleFuelType.electric ? '0' : '4',
+                            integerOnly: true,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildLabel('Model Year'),
+                          _buildField(_yearCtrl, '2020', integerOnly: true),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+
+                _buildLabel('Distance Input Method'),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ChoiceChip(
+                        label: const Text('Direct Distance (km)'),
+                        selected: _useDirectDistance,
+                        selectedColor: AppColors.yellow,
+                        onSelected: (_) =>
+                            setState(() => _useDirectDistance = true),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: ChoiceChip(
+                        label: const Text('Estimate from Time'),
+                        selected: !_useDirectDistance,
+                        selectedColor: AppColors.yellow,
+                        onSelected: (_) =>
+                            setState(() => _useDirectDistance = false),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+
+                if (_useDirectDistance) ...[
+                  _buildLabel('Total Distance Driven (km)'),
+                  _buildField(_distanceCtrl, 'e.g. 25', decimal: true),
+                ] else ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildLabel('Days Used'),
+                            _buildField(_daysUsedCtrl, '5', decimal: true),
+                          ],
                         ),
                       ),
-                      elevation: 0,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildLabel('Hrs / Day'),
+                            _buildField(_hoursPerDayCtrl, '1.5', decimal: true),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildLabel('Avg km/h'),
+                            _buildField(_avgSpeedCtrl, '30', decimal: true),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Distance assumption: Days × Hrs/Day × Avg Speed (default 30 km/h city average, editable above).',
+                    style: AppTextStyles.caption
+                        .copyWith(color: context.h.textSecondary),
+                  ),
+                ],
+
+                if (_validationError != null) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.red.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.red, width: 1.5),
                     ),
                     child: Text(
-                      'Calculate & Log',
-                      style: AppTextStyles.labelLarge.copyWith(
-                        color: AppColors.white,
-                        fontWeight: FontWeight.w800,
-                      ),
+                      _validationError!,
+                      style: AppTextStyles.bodySmall
+                          .copyWith(color: AppColors.red),
                     ),
                   ),
                 ],
-              ),
-            ),
-    );
-  }
 
-  Widget _buildInputLabel(String label) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8.0, left: 4.0),
-      child: Text(
-        label,
-        style: AppTextStyles.labelLarge.copyWith(
-          color: context.h.textSecondary,
-          fontWeight: FontWeight.w600,
+                const SizedBox(height: 28),
+                SizedBox(
+                  height: 54,
+                  child: ElevatedButton(
+                    onPressed: _isLoading ? null : _calculateAndLog,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.green,
+                      foregroundColor: AppColors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: const BorderSide(color: AppColors.black, width: 2),
+                      ),
+                      elevation: 0,
+                    ),
+                    child: _isLoading
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              color: AppColors.white,
+                              strokeWidth: 2.5,
+                            ),
+                          )
+                        : Text(
+                            _isDemo
+                                ? 'Calculate Preview (Demo)'
+                                : 'Calculate & Save Estimate',
+                            style: AppTextStyles.labelLarge.copyWith(
+                              color: AppColors.white,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildTextField(
+  Widget _buildLabel(String text) => Padding(
+        padding: const EdgeInsets.only(bottom: 6, left: 2),
+        child: Text(
+          text,
+          style: AppTextStyles.labelMedium.copyWith(
+            color: context.h.textSecondary,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      );
+
+  Widget _buildField(
     TextEditingController controller,
     String hint, {
-    bool isNumber = false,
-    bool allowDecimal = false,
-    FocusNode? focusNode,
+    bool decimal = false,
+    bool integerOnly = false,
   }) {
     return Container(
       decoration: BoxDecoration(
         color: context.h.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: AppColors.black, width: 2),
-        boxShadow: const [
-          BoxShadow(
-            color: AppColors.black,
-            blurRadius: 0,
-            offset: Offset(4, 4),
-          ),
-        ],
       ),
       child: TextField(
         controller: controller,
-        focusNode: focusNode,
-        keyboardType: isNumber
-            ? TextInputType.numberWithOptions(decimal: allowDecimal)
-            : TextInputType.text,
-        inputFormatters: isNumber && !allowDecimal
+        keyboardType: integerOnly
+            ? TextInputType.number
+            : (decimal
+                ? const TextInputType.numberWithOptions(decimal: true)
+                : TextInputType.text),
+        inputFormatters: integerOnly
             ? [FilteringTextInputFormatter.digitsOnly]
-            : null,
-        style: AppTextStyles.bodyLarge.copyWith(color: context.h.textPrimary),
+            : (decimal
+                ? [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))]
+                : null),
+        style: AppTextStyles.bodyMedium.copyWith(color: context.h.textPrimary),
         decoration: InputDecoration(
           hintText: hint,
-          hintStyle: AppTextStyles.bodyMedium.copyWith(
-            color: context.h.textSecondary.withValues(alpha: 0.5),
-          ),
           filled: false,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 16,
-          ),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
           border: InputBorder.none,
-          focusedBorder: InputBorder.none,
           enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
         ),
       ),
     );
   }
 
-  Widget _buildTimeDropdown({
-    required int? value,
-    required String hint,
-    required List<int> items,
-    required ValueChanged<int?> onChanged,
+  Widget _buildDropdown<T>({
+    required T value,
+    required List<DropdownMenuItem<T>> items,
+    required ValueChanged<T?> onChanged,
   }) {
     return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
         color: context.h.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: AppColors.black, width: 2),
-        boxShadow: const [
-          BoxShadow(
-            color: AppColors.black,
-            blurRadius: 0,
-            offset: Offset(4, 4),
-          ),
-        ],
       ),
-      child: DropdownButtonFormField<int>(
-        value: value,
-        items: items.map((i) {
-          return DropdownMenuItem<int>(
-            value: i,
-            child: Text(
-              '$i $hint',
-              style: AppTextStyles.bodyLarge.copyWith(
-                color: context.h.textPrimary,
-              ),
-            ),
-          );
-        }).toList(),
-        onChanged: onChanged,
-        dropdownColor: context.h.card,
-        icon: Icon(
-          Icons.keyboard_arrow_down_rounded,
-          color: context.h.textSecondary,
-        ),
-        decoration: InputDecoration(
-          hintText: hint,
-          hintStyle: AppTextStyles.bodyMedium.copyWith(
-            color: context.h.textSecondary.withValues(alpha: 0.5),
-          ),
-          filled: false,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 16,
-          ),
-          border: InputBorder.none,
-          focusedBorder: InputBorder.none,
-          enabledBorder: InputBorder.none,
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: value,
+          isExpanded: true,
+          dropdownColor: context.h.card,
+          items: items,
+          onChanged: onChanged,
         ),
       ),
     );

@@ -1,12 +1,19 @@
-import 'dart:io';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:latlong2/latlong.dart';
+
+import '../../providers/demo_mode_provider.dart';
 import '../../theme/app_theme.dart';
 import 'report_processing_screen.dart';
 
 enum ReportType { accident, waste }
+
+enum ReportLocationSource { none, gps, manual }
 
 class ReportFormScreen extends StatefulWidget {
   final ReportType reportType;
@@ -20,16 +27,27 @@ class ReportFormScreen extends StatefulWidget {
 class _ReportFormScreenState extends State<ReportFormScreen> {
   final _descriptionController = TextEditingController();
   XFile? _capturedImage;
-  Position? _currentPosition;
+  Uint8List? _imageBytes;
+  LatLng? _selectedLocation;
+  ReportLocationSource _locationSource = ReportLocationSource.none;
+  String? _locationError;
   bool _isFetchingLocation = false;
   bool _isSubmitting = false;
 
   bool get isAccident => widget.reportType == ReportType.accident;
 
+  bool get _isDesktopOrWeb =>
+      kIsWeb ||
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.linux ||
+      defaultTargetPlatform == TargetPlatform.macOS;
+
   @override
   void initState() {
     super.initState();
-    _fetchLocation();
+    if (!DemoModeProvider.instance.isDemoMode) {
+      _fetchLocation();
+    }
   }
 
   @override
@@ -39,8 +57,25 @@ class _ReportFormScreenState extends State<ReportFormScreen> {
   }
 
   Future<void> _fetchLocation() async {
-    setState(() => _isFetchingLocation = true);
+    if (mounted) {
+      setState(() {
+        _isFetchingLocation = true;
+        _locationError = null;
+      });
+    }
     try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          setState(() {
+            _locationError =
+                'Location services are disabled. Enable GPS or pick a location manually on the map.';
+            _isFetchingLocation = false;
+          });
+        }
+        return;
+      }
+
       LocationPermission permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
@@ -48,437 +83,712 @@ class _ReportFormScreenState extends State<ReportFormScreen> {
       if (permission == LocationPermission.deniedForever ||
           permission == LocationPermission.denied) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Location permission denied. Using default location.')),
-          );
+          setState(() {
+            _locationError =
+                'Location permission was denied. Select a location manually on the map before submitting.';
+            _isFetchingLocation = false;
+          });
         }
-        // Fallback to dummy position
-        setState(() {
-          _currentPosition = null;
-          _isFetchingLocation = false;
-        });
         return;
       }
+
       final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
+        ),
       );
       if (mounted) {
         setState(() {
-          _currentPosition = position;
+          _selectedLocation = LatLng(position.latitude, position.longitude);
+          _locationSource = ReportLocationSource.gps;
+          _locationError = null;
           _isFetchingLocation = false;
         });
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
-        setState(() => _isFetchingLocation = false);
+        setState(() {
+          _locationError =
+              'Could not determine GPS location. Retry or pick a location manually on the map.';
+          _isFetchingLocation = false;
+        });
       }
     }
   }
 
-  bool get _isDesktop => !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
-
-  Future<void> _captureImage() async {
-    final picker = ImagePicker();
-    // Camera not supported on desktop — fall back to gallery
-    final source = _isDesktop ? ImageSource.gallery : ImageSource.camera;
-    final image = await picker.pickImage(
-      source: source,
-      imageQuality: 80,
-      maxWidth: 1280,
+  Future<void> _openManualLocationPicker() async {
+    final initial = _selectedLocation ?? const LatLng(19.0760, 72.8777);
+    final picked = await Navigator.of(context).push<LatLng>(
+      MaterialPageRoute(
+        builder: (_) => _ManualLocationPickerScreen(initialCenter: initial),
+      ),
     );
-    if (image != null && mounted) {
+    if (picked != null && mounted) {
       setState(() {
-        _capturedImage = image;
+        _selectedLocation = picked;
+        _locationSource = ReportLocationSource.manual;
+        _locationError = null;
       });
     }
   }
 
-  Future<void> _uploadImage() async {
-    final picker = ImagePicker();
-    final image = await picker.pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 80,
-      maxWidth: 1280,
-    );
-    if (image != null && mounted) {
+  Future<void> _pickImage(ImageSource source) async {
+    try {
+      final picker = ImagePicker();
+      final image = await picker.pickImage(
+        source: source,
+        imageQuality: 80,
+        maxWidth: 1280,
+      );
+      if (image == null) return;
+      final bytes = await image.readAsBytes();
+      if (!mounted) return;
       setState(() {
         _capturedImage = image;
+        _imageBytes = bytes;
       });
-    }
-  }
-
-
-
-  Future<void> _submitReport() async {
-    if (_capturedImage == null) {
+    } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please capture or upload a photo')),
+        SnackBar(content: Text('Could not read selected image: $e')),
+      );
+    }
+  }
+
+  void _submitReport() {
+    if (_isSubmitting) return;
+
+    if (_selectedLocation == null ||
+        _locationSource == ReportLocationSource.none) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'A GPS-confirmed or manually selected map location is required before submitting.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (_imageBytes == null && !DemoModeProvider.instance.isDemoMode) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please capture or upload a photo.')),
       );
       return;
     }
 
     setState(() => _isSubmitting = true);
 
-    if (mounted) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(
-          builder: (_) => ReportProcessingScreen(
-            reportType: widget.reportType,
-            imagePath: _capturedImage!.path,
-            latitude: _currentPosition?.latitude ?? 12.9716,
-            longitude: _currentPosition?.longitude ?? 77.5946,
-            description: _descriptionController.text,
-          ),
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => ReportProcessingScreen(
+          reportType: widget.reportType,
+          imageBytes: _imageBytes,
+          imageName: _capturedImage?.name,
+          latitude: _selectedLocation!.latitude,
+          longitude: _selectedLocation!.longitude,
+          locationSource: _locationSource,
+          description: _descriptionController.text.trim(),
         ),
-      );
-    }
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDemo = DemoModeProvider.instance.isDemoMode;
+    final hasValidLocation =
+        _selectedLocation != null && _locationSource != ReportLocationSource.none;
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(isAccident ? 'Report Accident' : 'Report Waste'),
+        title: Text(isAccident ? 'Report Hazard' : 'Report Waste'),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_rounded),
           onPressed: () => Navigator.of(context).pop(),
         ),
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Alert banner
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: (isAccident ? AppColors.red : AppColors.yellow),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.black, width: 2),
-                boxShadow: const [
-                  BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(2, 2)),
-                ],
-              ),
-              child: Row(
-                children: [
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (isDemo) ...[
                   Container(
-                    padding: const EdgeInsets.all(8),
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 16),
+                    padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: AppColors.white,
-                      borderRadius: BorderRadius.circular(10),
+                      color: AppColors.yellow,
+                      borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: AppColors.black, width: 2),
-                      boxShadow: const [
-                        BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(2, 2)),
-                      ],
                     ),
-                    child: Icon(
-                      isAccident ? Icons.emergency_rounded : Icons.eco_rounded,
-                      color: AppColors.black,
-                      size: 20,
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
                     child: Text(
-                      isAccident
-                          ? 'This report will be forwarded to emergency services and nearby hospitals.'
-                          : 'This report will alert the municipal cleaning staff for immediate action.',
-                      style: AppTextStyles.bodyMedium.copyWith(
+                      'DEMO MODE: Submitting creates a simulated preview only. Nothing is written to Firestore.',
+                      style: AppTextStyles.labelLarge.copyWith(
                         color: AppColors.black,
-                        fontWeight: FontWeight.w600,
-                        height: 1.4,
+                        fontSize: 12,
                       ),
                     ),
                   ),
                 ],
-              ),
-            ),
-            const SizedBox(height: 24),
-
-            // Camera section
-            Text('Capture Evidence', style: AppTextStyles.headlineSmall.copyWith(color: context.h.textPrimary, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 12),
-            if (_capturedImage != null) ...[
-              Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.black, width: 3),
-                  boxShadow: const [
-                    BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(4, 4)),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(13),
-                  child: Stack(
-                    children: [
-                      Image.file(
-                        File(_capturedImage!.path),
-                        width: double.infinity,
-                        height: 220,
-                        fit: BoxFit.cover,
+                // Honest scope banner
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: isAccident ? const Color(0xFFFFA07A) : AppColors.yellow,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.black, width: 2),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: AppColors.black,
+                        blurRadius: 0,
+                        offset: Offset(2, 2),
                       ),
-                      Positioned(
-                        top: 8,
-                        right: 8,
-                        child: GestureDetector(
-                          onTap: () => setState(() => _capturedImage = null),
-                          child: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: AppColors.yellow,
-                              shape: BoxShape.circle,
-                              border: Border.all(color: AppColors.black, width: 2),
-                            ),
-                            child: const Icon(Icons.close, color: AppColors.black, size: 20),
+                    ],
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: AppColors.white,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppColors.black, width: 2),
+                        ),
+                        child: Icon(
+                          isAccident ? Icons.warning_rounded : Icons.eco_rounded,
+                          color: AppColors.black,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Text(
+                          'This creates a community map marker and feed post visible to neighbors. It does NOT automatically notify hospitals, police, or municipal authorities.',
+                          style: AppTextStyles.bodySmall.copyWith(
+                            color: AppColors.black,
+                            fontWeight: FontWeight.w600,
+                            height: 1.4,
                           ),
                         ),
                       ),
                     ],
                   ),
                 ),
-              ),
-            ] else ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: _captureImage,
-                      child: Container(
-                        height: 180,
-                        decoration: BoxDecoration(
-                          color: AppColors.white,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: AppColors.black, width: 2),
-                          boxShadow: const [
-                            BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(4, 4)),
-                          ],
+                const SizedBox(height: 24),
+
+                // Image section (uses Image.memory + XFile bytes — works on Web, Android, Desktop)
+                Text(
+                  isDemo ? 'Evidence Photo (Optional in Demo)' : 'Evidence Photo',
+                  style: AppTextStyles.headlineSmall.copyWith(
+                    color: context.h.textPrimary,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (_imageBytes != null) ...[
+                  Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.black, width: 3),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: AppColors.black,
+                          blurRadius: 0,
+                          offset: Offset(4, 4),
                         ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(16),
-                              decoration: BoxDecoration(
-                                color: AppColors.yellow,
-                                shape: BoxShape.circle,
-                                border: Border.all(color: AppColors.black, width: 2),
-                                boxShadow: const [
-                                  BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(2, 2)),
-                                ],
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(13),
+                      child: Stack(
+                        children: [
+                          Image.memory(
+                            _imageBytes!,
+                            width: double.infinity,
+                            height: 220,
+                            fit: BoxFit.cover,
+                          ),
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: GestureDetector(
+                              onTap: () => setState(() {
+                                _capturedImage = null;
+                                _imageBytes = null;
+                              }),
+                              child: Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: AppColors.yellow,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: AppColors.black,
+                                    width: 2,
+                                  ),
+                                ),
+                                child: const Icon(
+                                  Icons.close,
+                                  color: AppColors.black,
+                                  size: 20,
+                                ),
                               ),
-                              child: Icon(
-                                _isDesktop ? Icons.photo_library_rounded : Icons.camera_alt_rounded,
-                                color: AppColors.black,
-                                size: 32,
-                              ),
                             ),
-                            const SizedBox(height: 16),
-                            Text(
-                              _isDesktop ? 'Browse Files' : 'Tap to Open Camera',
-                              style: AppTextStyles.labelLarge.copyWith(color: AppColors.black),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              _isDesktop ? 'Select a photo from your device' : 'Take a photo of the situation',
-                              style: AppTextStyles.caption.copyWith(color: AppColors.black.withValues(alpha: 0.6)),
-                            ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  if (!_isDesktop) ...[
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: _uploadImage,
-                        child: Container(
-                          height: 180,
-                          decoration: BoxDecoration(
-                            color: AppColors.white,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: AppColors.black, width: 2),
-                            boxShadow: const [
-                              BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(4, 4)),
-                            ],
+                ] else ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: () => _pickImage(
+                            _isDesktopOrWeb
+                                ? ImageSource.gallery
+                                : ImageSource.camera,
                           ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  color: AppColors.green,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: AppColors.black, width: 2),
-                                  boxShadow: const [
-                                    BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(2, 2)),
-                                  ],
+                          child: Container(
+                            height: 150,
+                            decoration: BoxDecoration(
+                              color: AppColors.white,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: AppColors.black, width: 2),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: AppColors.black,
+                                  blurRadius: 0,
+                                  offset: Offset(4, 4),
                                 ),
-                                child: const Icon(Icons.photo_library_rounded, color: AppColors.black, size: 32),
-                              ),
-                              const SizedBox(height: 16),
-                              Text('Gallery', style: AppTextStyles.labelLarge.copyWith(color: AppColors.black)),
-                            ],
+                              ],
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.yellow,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: AppColors.black,
+                                      width: 2,
+                                    ),
+                                  ),
+                                  child: Icon(
+                                    _isDesktopOrWeb
+                                        ? Icons.photo_library_rounded
+                                        : Icons.camera_alt_rounded,
+                                    color: AppColors.black,
+                                    size: 28,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _isDesktopOrWeb ? 'Upload Photo' : 'Open Camera',
+                                  style: AppTextStyles.labelLarge
+                                      .copyWith(color: AppColors.black),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-            const SizedBox(height: 24),
-            // Location section
-            Text('Location', style: AppTextStyles.headlineSmall.copyWith(color: context.h.textPrimary, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: context.h.card,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppColors.black, width: 2),
-                boxShadow: const [
-                  BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(2, 2)),
-                ],
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: isAccident ? AppColors.red : AppColors.yellow,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.black, width: 2),
-                      boxShadow: const [
-                        BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(2, 2)),
+                      if (!_isDesktopOrWeb) ...[
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: () => _pickImage(ImageSource.gallery),
+                            child: Container(
+                              height: 150,
+                              decoration: BoxDecoration(
+                                color: AppColors.white,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: AppColors.black,
+                                  width: 2,
+                                ),
+                                boxShadow: const [
+                                  BoxShadow(
+                                    color: AppColors.black,
+                                    blurRadius: 0,
+                                    offset: Offset(4, 4),
+                                  ),
+                                ],
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.green,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: AppColors.black,
+                                        width: 2,
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.photo_library_rounded,
+                                      color: AppColors.black,
+                                      size: 28,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    'Gallery',
+                                    style: AppTextStyles.labelLarge
+                                        .copyWith(color: AppColors.black),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
                       ],
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 24),
+
+                // Location section — NO hardcoded fallback!
+                Text(
+                  'Location (Required)',
+                  style: AppTextStyles.headlineSmall.copyWith(
+                    color: context.h.textPrimary,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: context.h.card,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: hasValidLocation ? AppColors.black : AppColors.red,
+                      width: 2,
                     ),
-                    child: _isFetchingLocation
+                    boxShadow: const [
+                      BoxShadow(
+                        color: AppColors.black,
+                        blurRadius: 0,
+                        offset: Offset(2, 2),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: hasValidLocation
+                                  ? (_locationSource == ReportLocationSource.gps
+                                      ? AppColors.green
+                                      : AppColors.yellow)
+                                  : AppColors.red.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: AppColors.black, width: 2),
+                            ),
+                            child: _isFetchingLocation
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: AppColors.black,
+                                    ),
+                                  )
+                                : Icon(
+                                    hasValidLocation
+                                        ? (_locationSource ==
+                                                ReportLocationSource.gps
+                                            ? Icons.gps_fixed_rounded
+                                            : Icons.edit_location_alt_rounded)
+                                        : Icons.location_off_rounded,
+                                    color: AppColors.black,
+                                    size: 20,
+                                  ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _isFetchingLocation
+                                      ? 'Fetching GPS coordinates...'
+                                      : hasValidLocation
+                                          ? (_locationSource ==
+                                                  ReportLocationSource.gps
+                                              ? 'GPS-Confirmed Location'
+                                              : 'Manually Selected Location')
+                                          : 'Location Required',
+                                  style: AppTextStyles.labelLarge.copyWith(
+                                    fontSize: 14,
+                                    color: context.h.textPrimary,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  hasValidLocation
+                                      ? '${_selectedLocation!.latitude.toStringAsFixed(6)}, ${_selectedLocation!.longitude.toStringAsFixed(6)}'
+                                      : (_locationError ??
+                                          'Use GPS or pick the exact spot on the map.'),
+                                  style: AppTextStyles.caption.copyWith(
+                                    color: hasValidLocation
+                                        ? context.h.textSecondary
+                                        : AppColors.red,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.refresh_rounded),
+                            onPressed: _isFetchingLocation ? null : _fetchLocation,
+                            tooltip: 'Retry GPS',
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: _openManualLocationPicker,
+                          icon: const Icon(Icons.map_rounded, size: 18),
+                          label: Text(
+                            hasValidLocation
+                                ? 'Adjust Location on Map'
+                                : 'Pick Location on Map',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 24),
+
+                // Description
+                Text(
+                  'Description (Optional)',
+                  style: AppTextStyles.headlineSmall.copyWith(
+                    color: context.h.textPrimary,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  decoration: BoxDecoration(
+                    color: context.h.inputFill,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.black, width: 2),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: AppColors.black,
+                        blurRadius: 0,
+                        offset: Offset(4, 4),
+                      ),
+                    ],
+                  ),
+                  child: TextField(
+                    controller: _descriptionController,
+                    maxLines: 4,
+                    maxLength: 500,
+                    style: AppTextStyles.bodyMedium
+                        .copyWith(color: context.h.textPrimary),
+                    decoration: InputDecoration(
+                      filled: false,
+                      hintText: isAccident
+                          ? 'Describe the road hazard or construction...'
+                          : 'Describe the waste issue (type, size, access)...',
+                      hintStyle: AppTextStyles.bodyMedium
+                          .copyWith(color: context.h.textCaption),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: const EdgeInsets.all(16),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 28),
+
+                // Submit button — explicitly disabled if location missing
+                SizedBox(
+                  width: double.infinity,
+                  height: 58,
+                  child: ElevatedButton(
+                    onPressed: (_isSubmitting || !hasValidLocation)
+                        ? null
+                        : _submitReport,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor:
+                          isAccident ? const Color(0xFFFFA07A) : AppColors.yellow,
+                      foregroundColor: AppColors.black,
+                      disabledBackgroundColor: AppColors.grey300,
+                      disabledForegroundColor: AppColors.grey700,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: const BorderSide(color: AppColors.black, width: 2.5),
+                      ),
+                      elevation: 0,
+                    ),
+                    child: _isSubmitting
                         ? const SizedBox(
-                            width: 20,
-                            height: 20,
+                            width: 24,
+                            height: 24,
                             child: CircularProgressIndicator(
-                              strokeWidth: 2,
+                              strokeWidth: 2.5,
                               color: AppColors.black,
                             ),
                           )
-                        : const Icon(Icons.gps_fixed_rounded,
-                            color: AppColors.black, size: 20),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _isFetchingLocation
-                              ? 'Fetching GPS coordinates...'
-                              : 'Location Acquired',
-                          style: AppTextStyles.labelLarge.copyWith(fontSize: 14, color: context.h.textPrimary, fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _currentPosition != null
-                              ? '${_currentPosition!.latitude.toStringAsFixed(6)}, ${_currentPosition!.longitude.toStringAsFixed(6)}'
-                              : _isFetchingLocation
-                                  ? 'High accuracy mode'
-                                  : '12.971600, 77.594600 (default)',
-                          style: AppTextStyles.caption.copyWith(color: context.h.textSecondary),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    decoration: BoxDecoration(
-                      color: isAccident ? AppColors.red : AppColors.yellow,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: AppColors.black, width: 2),
-                      boxShadow: const [
-                        BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(2, 2)),
-                      ],
-                    ),
-                    child: IconButton(
-                      icon: const Icon(Icons.refresh_rounded, color: AppColors.black, size: 20),
-                      onPressed: _fetchLocation,
-                      tooltip: 'Refresh location',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 24),
-
-            // Description
-            Text('Description (Optional)', style: AppTextStyles.headlineSmall.copyWith(color: context.h.textPrimary, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 12),
-            Container(
-              margin: const EdgeInsets.only(right: 4, bottom: 4),
-              decoration: BoxDecoration(
-                color: context.h.inputFill,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppColors.black, width: 2),
-                boxShadow: const [
-                  BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(4, 4)),
-                ],
-              ),
-              child: TextField(
-                controller: _descriptionController,
-                maxLines: 4,
-                style: AppTextStyles.bodyMedium.copyWith(color: context.h.textPrimary),
-                decoration: InputDecoration(
-                  filled: false,
-                  hintText: isAccident
-                      ? 'Describe the accident: vehicles involved, injuries, road condition...'
-                      : 'Describe the waste issue: type of waste, size of dump, urgency...',
-                  hintStyle: AppTextStyles.bodyMedium.copyWith(color: context.h.textCaption),
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  contentPadding: const EdgeInsets.all(16),
-                ),
-              ),
-            ),
-            const SizedBox(height: 32),
-
-            // Submit button
-            GestureDetector(
-              onTap: _isSubmitting ? null : _submitReport,
-              child: Container(
-                margin: const EdgeInsets.only(right: 4, bottom: 4),
-                width: double.infinity,
-                height: 60,
-                decoration: BoxDecoration(
-                  color: isAccident ? AppColors.red : AppColors.yellow,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.black, width: 3),
-                  boxShadow: const [
-                    BoxShadow(color: AppColors.black, blurRadius: 0, offset: Offset(4, 4)),
-                  ],
-                ),
-                child: Center(
-                  child: _isSubmitting
-                      ? const SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.5,
-                            color: AppColors.black,
+                        : Text(
+                            !hasValidLocation
+                                ? 'Select Location to Continue'
+                                : (isDemo
+                                    ? 'Continue to Demo Review'
+                                    : 'Review & Submit Community Report'),
+                            style: AppTextStyles.buttonLarge.copyWith(
+                              color: AppColors.black,
+                              fontSize: 16,
+                            ),
                           ),
-                        )
-                      : Text(
-                          isAccident ? 'Submit Emergency Report' : 'Submit Waste Report',
-                          style: AppTextStyles.buttonLarge.copyWith(color: AppColors.black, fontSize: 18),
-                        ),
+                  ),
                 ),
-              ),
+                const SizedBox(height: 24),
+              ],
             ),
-            const SizedBox(height: 24),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
+class _ManualLocationPickerScreen extends StatefulWidget {
+  final LatLng initialCenter;
+  const _ManualLocationPickerScreen({required this.initialCenter});
+
+  @override
+  State<_ManualLocationPickerScreen> createState() =>
+      _ManualLocationPickerScreenState();
+}
+
+class _ManualLocationPickerScreenState
+    extends State<_ManualLocationPickerScreen> {
+  late LatLng _pin;
+
+  @override
+  void initState() {
+    super.initState();
+    _pin = widget.initialCenter;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pick Incident Location')),
+      body: Stack(
+        children: [
+          FlutterMap(
+            options: MapOptions(
+              initialCenter: _pin,
+              initialZoom: 14,
+              onTap: (_, point) => setState(() => _pin = point),
+            ),
+            children: [
+              TileLayer(
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                userAgentPackageName: 'com.hemisphere.app',
+              ),
+              MarkerLayer(
+                markers: [
+                  Marker(
+                    point: _pin,
+                    width: 44,
+                    height: 44,
+                    child: const Icon(
+                      Icons.location_pin,
+                      color: AppColors.red,
+                      size: 44,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 24,
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: context.h.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.black, width: 2),
+                boxShadow: const [
+                  BoxShadow(
+                    color: AppColors.black,
+                    blurRadius: 0,
+                    offset: Offset(4, 4),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Tap the map to position the pin (marked as Manually Selected).',
+                    style: AppTextStyles.caption
+                        .copyWith(color: context.h.textSecondary),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '${_pin.latitude.toStringAsFixed(6)}, ${_pin.longitude.toStringAsFixed(6)}',
+                    style: AppTextStyles.labelLarge
+                        .copyWith(color: context.h.textPrimary),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: () => Navigator.of(context).pop(_pin),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.yellow,
+                        foregroundColor: AppColors.black,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: const BorderSide(color: AppColors.black, width: 2),
+                        ),
+                      ),
+                      child: const Text('Confirm Manual Location'),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '© OpenStreetMap contributors',
+                    style: AppTextStyles.caption
+                        .copyWith(fontSize: 10, color: context.h.textCaption),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
