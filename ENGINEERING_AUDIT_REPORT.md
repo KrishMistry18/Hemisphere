@@ -98,18 +98,27 @@ All seven audit phases have been remediated with verified local evidence across 
 - **Chat timestamp validation:** Required `messages.timestamp is timestamp` on create and validated `chats.lastMessageAt` type on update.
 - **Emissions formula & reference citations:** Documented deterministic tailpipe factors (`petrol: 165`, `diesel: 155`, `hybrid: 105`, `ethanolE85: 140`, `electric: 0 g/km`), engine-size scaling (`0.65 + (clamp(engineSizeL, 0.1, 8.0) / 2.0) * 0.35`), and `+1%/yr` age heuristic (capped at `+40%`) as **illustrative heuristic estimates** — not scientific or regulatory figures — alongside reference context from the U.S. EPA and UK DESNZ. Preserved `0 g/km` tailpipe CO₂ for BEVs, explicitly distinct from upstream/lifecycle emissions.
 
+### Final Production Verification Results (`neighbourhood-hub-bbb75`, Post-`d3f4629`)
+
+| Check | Result | Notes |
+| --- | --- | --- |
+| Live Vercel web bundle (`https://hemisphere-dev.vercel.app/`) | **PASS** | `GET /` → `HTTP 200`; `/assets/.env` → SPA `index.html` fallback (`hasGROQ=False`); `main.dart.js` (`3,661,878` bytes) has `Distance (km)`, `From Time`, `Explore Demo`, excludes `12.9716` and `GROQ_API_KEY` |
+| Six composite indexes registered | **PASS** | `firebase firestore:indexes` confirms `events`, `feed`, `hobbies`, `map_markers`, `resources`, `user_emissions` |
+| Six composite indexes enabled | **USER-CONFIRMED** | Earlier unauthenticated `runQuery` probes showed `BUILDING` (`HTTP 400`); user subsequently confirmed all 6 are `Enabled` in Firebase Console (not re-probed after confirmation) |
+| Unauthenticated Firestore REST reads (`9/9`) | **PASS** | `/users`, `/public_profiles`, `/user_emissions`, `/chats` → `HTTP 403`; `/events`, `/resources`, `/hobbies`, `/feed`, `/map_markers` → `HTTP 200` |
+| Unauthenticated Firestore REST writes (`9/9`) | **PASS** | Synthetic PATCH rejected (`HTTP 403`) on all 9 collections |
+| Client-SDK smoke test (`[SMOKE-TEST-1798644287011]`) | **2 PASS / 1 FAIL / 0 SKIPPED** | Account A sign-in: **PASS**; sign-out: **PASS**; Account B sign-in: **FAIL (`auth/invalid-email`)** — stopped before cross-account fixture tests; **0 fixtures created / 0 cleanup required** |
+| Full two-account live prod flows (profile update, cross-account denials, follow/unfollow, event RSVP, resource toggle, chat, emissions, indexed queries) | **UNTESTED ON LIVE PROD** | Not executed after `auth/invalid-email`; covered locally by **88/88** Firestore emulator rules tests. Reusable scripts retained at `scripts/smoke_test_prod.js` and `scripts/run_prod_smoke_test.ps1` |
+| Non-participant 3rd-account chat isolation | **EMULATOR-VERIFIED ONLY** | Covered by emulator suite; requires a 3rd test account on live prod |
+
 ---
 
 ## Unresolved Limitations & Manual Actions
 
-1. **Deploy updated `firestore.rules` and `firestore.indexes.json`** to `neighbourhood-hub-bbb75` once reviewed and authorized:
-   ```bash
-   firebase deploy --only firestore:rules,firestore:indexes --project neighbourhood-hub-bbb75
-   ```
-   *(Existing `firestore.rules` from commit `e5e0b5e` remain active in production until you run this.)*
+1. **Optional re-run of full two-account live smoke test:** Whenever desired, run `.\scripts\run_prod_smoke_test.ps1` with valid credentials for both dedicated test accounts to verify all 11 authenticated production check groups end-to-end (note: the single `[SMOKE-TEST]` chat message doc created during a full run is immutable by rule and listed under `remainingManualCleanup` for optional Console deletion).
 2. **Gradle 8.13 vs Flutter 3.41.4 minimum 8.14:** Native Android build succeeded with `--android-skip-build-dependency-validation`; consider upgrading `android/gradle/wrapper/gradle-wrapper.properties` to Gradle `8.14` and fixing local `android/gradle.properties` `org.gradle.java.home` to point to a valid JDK (e.g. Android Studio JBR).
 3. **Device-level native checks not executed here:** Physical Android device SMS composer launch, live GPS hardware behavior, and on-device TFLite inference runtime accuracy were **not** executed (no physical Android device / `adb` attached in this environment).
 4. **Discontinued `tflite_flutter 0.12.1`:** Plan a future migration to `flutter_litert`.
 5. **Firebase API key restrictions:** Confirm HTTP referrer / Android package+SHA-1 / iOS bundle ID restrictions in Google Cloud Console for project `neighbourhood-hub-bbb75`.
 6. **Optional future Groq proxy:** If LLM-assisted vehicle lookup is ever re-enabled, run it behind an authenticated, rate-limited server-side endpoint using a server-only `GROQ_API_KEY`.
-7. **Live authenticated smoke test:** Perform a brief production check using an authorized test account covering sign-in, report submission, chat, and emissions persistence after deploying the updated rules/indexes.
+7. **Test account cleanup:** Delete the two temporary dedicated test accounts in Firebase Console → Authentication once you finish any remaining manual checks.
